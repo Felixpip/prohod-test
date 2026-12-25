@@ -500,6 +500,7 @@ let ceilingY = null;    // верх модели — уровень «потол
 let ceilB = null;       // границы крыши {minX,maxX,minZ,maxZ}
 let flyB = null;        // границы полёта {minX,maxX,minZ,maxZ,minY,maxY}
 let flyStart = null;    // откуда начинается полёт
+let windowView = null; // стартовая камера у окон: позиция и направление в комнату
 let intro = null;       // стартовый вид { pos }: камера в центре помещения, смотрит вниз; null — вид закончился
 let mode = 'fly';       // 'floor' | 'ceiling' | 'fly' — старт в полёте
 /* схема джойстиков в полёте: 'quad' — как на квадрокоптере (Mode 2),
@@ -866,6 +867,48 @@ function eyeHeight() {
 /* Стартовый вид: камера в центре помещения (центр габарита модели) и смотрит вниз под углом 30°.
    Действует, пока игрок не сдвинулся; первое движение / C / R возвращают камеру в выбранный режим. */
 const INTRO_PITCH = THREE.MathUtils.degToRad(-30);
+
+/* Ищем окна по вертикальным тонким мешам. Выбираем ближайшее к центру окно,
+   камера ставится от окна внутрь комнаты на 5 м и смотрит вниз под 45°. */
+function findWindowView(root, wb) {
+  const center = wb.getCenter(new THREE.Vector3());
+  const size = wb.getSize(new THREE.Vector3());
+  const edgeEps = Math.max(0.4, Math.min(size.x, size.z) * 0.05);
+  const GLASS_RE = /(window|glass|окн|стекл|витраж)/i;
+  const candidates = [];
+  root.traverse((o) => {
+    if (!o.isMesh || !o.visible || o.name.startsWith('col_')) return;
+    const b = new THREE.Box3().setFromObject(o);
+    const d = b.getSize(new THREE.Vector3());
+    const thin = Math.min(d.x, d.z);
+    const wide = Math.max(d.x, d.z);
+    if (d.y < 0.65 || wide < 0.45 || thin > 0.45) return;
+    const c = b.getCenter(new THREE.Vector3());
+    /* только наружная граница модели: окна и наружные стены.
+       Внутренние перегородки/мебель отбрасываем — из-за них камера оказывалась «сбоку». */
+    const edge = Math.min(
+      Math.abs(c.x - wb.min.x), Math.abs(c.x - wb.max.x),
+      Math.abs(c.z - wb.min.z), Math.abs(c.z - wb.max.z));
+    if (edge > edgeEps) return;
+    const vertical = d.x < d.z ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+    const toward = new THREE.Vector3(center.x - c.x, 0, center.z - c.z);
+    if (toward.lengthSq() < 0.01) return;
+    toward.normalize();
+    if (Math.abs(toward.dot(vertical)) < 0.35) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const glass = GLASS_RE.test(o.name) ||
+      mats.some(m => m && (GLASS_RE.test(m.name || '') || (m.transmission || 0) > 0.1));
+    candidates.push({ c, toward, thin, glass: glass ? 1 : 0, area: wide * d.y });
+  });
+  if (!candidates.length) return null;
+  /* сначала стекло, потом самые крупные панели */
+  candidates.sort((a, b) => (b.glass - a.glass) || (b.area - a.area));
+  const best = candidates[0];
+  /* Ставим камеру на высоте 4,5 м и направляем её так, чтобы взгляд был именно
+     от окон в сторону центра комнаты, с наклоном вниз на 45°. */
+  return { pos: best.c.clone(), dir: best.toward.clone(), off: best.thin / 2 + 0.25 };
+}
+
 function setupIntroView() {
   if (!modelBox) return;
   intro = { pos: modelBox.getCenter(new THREE.Vector3()) };
@@ -1372,6 +1415,11 @@ loader.load(MODEL, (gltf) => {
     for (const m of mats) {
       if (!m) continue;
       m.side = THREE.DoubleSide;
+      /* ВАЖНО ДЛЯ FPS: прозрачный двусторонний материал three.js по умолчанию
+         рисует в ДВА прохода (сначала изнанку, потом лицо). Вся модель у нас
+         полупрозрачная и DoubleSide — значит, каждый кадр рисовалась дважды.
+         Один проход даёт почти вдвое меньше работы на видеокарту. */
+      m.forceSinglePass = true;
 
       /* модели из Компаса приходят с почти чёрными цветами — подтягиваем */
       if (m.color) {
@@ -1406,10 +1454,19 @@ loader.load(MODEL, (gltf) => {
       : (o.material ? o.material.clone() : o.material);
   }
 
-  wallMeshes   = meshes;        // «стеклянными» делаем всю модель — стены точно попадут
   doorMeshesRef = doorMeshes;   // эти меши ещё и не мешают ходить
-  applyOpacity(0.22);
-  console.info(`[walker] мешей модели: ${meshes.length}, дверей (проходимых): ${doorMeshes.length}`);
+  /* прозрачными делаем ТОЛЬКО оболочку (стены/пол/потолок), а не всю модель:
+     иначе все предметы внутри тоже становятся полупрозрачными и при отдалении
+     сливаются в белёсое пятно (цвета пропадают). Список стен заполняется ниже,
+     когда уже известен габарит модели modelBox. */
+  {
+    let tris = 0;
+    for (const o of meshes) {
+      const g = o.geometry;
+      tris += g.index ? g.index.count / 3 : (g.attributes.position ? g.attributes.position.count / 3 : 0);
+    }
+    console.info(`[walker] мешей модели: ${meshes.length}, дверей (проходимых): ${doorMeshes.length}, треугольников: ${Math.round(tris)}`);
+  }
 
   /* col_* прячем и НЕ используем: это грубые коробки по габариту объекта,
      из-за них пола нет, а дверные проёмы зашиты наглухо. Считаем столкновения
@@ -1430,6 +1487,14 @@ loader.load(MODEL, (gltf) => {
     modelBox = wb.clone();
     const wc = wb.getCenter(new THREE.Vector3());
 
+    /* Прозрачной делаем ВСЮ модель — стены, пол, потолок и объекты внутри,
+       как было изначально. Отбор «только оболочка» (isEnvelope) оставляем лишь
+       для выбора объекта под курсором (сквозь стены), иначе в реальной модели
+       под условие подходили всего 2 стены. */
+    wallMeshes = meshes.filter(o => !o.name.startsWith('col_'));
+    applyOpacity(0.22);
+    console.info(`[walker] прозрачных мешей: ${wallMeshes.length} из ${meshes.length}`);
+
     /* верх модели — «потолок», по нему можно ходить */
     ceilingY = wb.max.y;
     ceilB = { minX: wb.min.x + 0.08, maxX: wb.max.x - 0.08,
@@ -1439,7 +1504,7 @@ loader.load(MODEL, (gltf) => {
     flyB = { minX: wb.min.x - 3, maxX: wb.max.x + 3,
              minZ: wb.min.z - 3, maxZ: wb.max.z + 3,
              minY: wb.min.y + 0.2, maxY: wb.max.y + 15 };
-    flyStart = new THREE.Vector3(wc.x, wb.min.y + 5, wc.z);
+    flyStart = new THREE.Vector3(wc.x, wb.min.y + 4.5, wc.z);
 
     /* пол и старт — лучами вниз по сетке, а не по низу/центру габарита */
     const spot = SPAWN_MANUAL
@@ -1470,9 +1535,22 @@ loader.load(MODEL, (gltf) => {
   }
 
   /* старт — в режиме «потолок» (камера на крыше объекта); C переключает: потолок → пол → полёт */
-  flyStart.y = floorLevel + 5;
+  windowView = findWindowView(root, modelBox);
+  if (windowView) {
+    /* точка старта: у окна на высоте 4,5 м от пола, чуть внутри комнаты */
+    const off = windowView.off || 0.35;
+    flyStart.set(windowView.pos.x + windowView.dir.x * off,
+                 floorLevel + 4.5,
+                 windowView.pos.z + windowView.dir.z * off);
+  } else {
+    flyStart.y = floorLevel + 4.5;
+  }
   setMode('fly');
-  pitch = pitchS = -Math.PI / 2 + 0.12;
+  pitch = pitchS = -Math.PI / 4;
+  if (windowView) {
+    feet.copy(flyStart);
+    yaw = yawS = Math.atan2(-windowView.dir.x, -windowView.dir.z);
+  }
   intro = null;
 
   /* сноски — только свои: восстанавливаем те, что пользователь поставил в прошлый раз */
@@ -1481,7 +1559,9 @@ loader.load(MODEL, (gltf) => {
   ready = true;
   $load.classList.add('hidden');
   $hint.classList.remove('hidden');
-  hideHintSoon();                         // подсказка на старте убирается сама через 3 секунды
+  /* На компьютере меню старта висит, пока не нажмут «Начать» (иначе после его
+     исчезновения мышь остаётся без захвата и «не работает»). На телефоне — само уходит. */
+  if (isTouch) hideHintSoon();
   $modeBtn.classList.add('on');
   $wallsBtn.classList.add('on');
   if (fsSupported) $fsBtn.classList.add('on');
@@ -1535,12 +1615,39 @@ function look(dx, dy, sens) {
   if (yaw < -Math.PI) yaw += Math.PI * 2;
 }
 
+/* Захват курсора (pointer lock) работает только в безопасном контексте (https / localhost)
+   и не всегда разрешён в iframe. Если захват недоступен — включаем резервный обзор мышью
+   без захвата: камера вращается от движения мыши над сценой. */
+let mouseFallback = false;
+function enableMouseFallback() {
+  if (mouseFallback) return;
+  mouseFallback = true;
+  console.info('[walker] захват мыши недоступен — обзор мышью без захвата курсора');
+}
+document.addEventListener('pointerlockerror', enableMouseFallback);
+
+let lockTimer = 0;
 function lockMouse() {
   if (isTouch) return;
+  if (mouseFallback) return;
+  if (!canvas.requestPointerLock) { enableMouseFallback(); return; }
   try {
     const p = canvas.requestPointerLock({ unadjustedMovement: true });
-    if (p && p.catch) p.catch(() => canvas.requestPointerLock());
-  } catch (e) { canvas.requestPointerLock(); }
+    if (p && p.catch) p.catch(() => {
+      try {
+        const q = canvas.requestPointerLock();
+        if (q && q.catch) q.catch(enableMouseFallback);
+      } catch (err) { enableMouseFallback(); }
+    });
+  } catch (e) {
+    try { canvas.requestPointerLock(); } catch (err) { enableMouseFallback(); }
+  }
+  /* браузер мог молча проигнорировать запрос — тогда через полсекунды
+     переходим на обзор мышью без захвата курсора */
+  clearTimeout(lockTimer);
+  lockTimer = setTimeout(() => {
+    if (document.pointerLockElement !== canvas) enableMouseFallback();
+  }, 500);
 }
 
 /* подсказка на старте (карточка с клавишами) исчезает сама через 3 секунды */
@@ -1557,12 +1664,12 @@ function hideHintNow() {
 
 document.getElementById('start').addEventListener('click', (e) => {
   e.stopPropagation();
+  hideHintNow();
   if (!isTouch) lockMouse();
-  else hideHintNow();
 });
 $hint.addEventListener('click', () => {
+  hideHintNow();
   if (!isTouch) lockMouse();
-  else hideHintNow();
 });
 $modeBtn.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -1571,18 +1678,27 @@ $modeBtn.addEventListener('click', (e) => {
 
 document.addEventListener('pointerlockchange', () => {
   const locked = document.pointerLockElement === canvas;
+  if (locked) { mouseFallback = false; clearTimeout(lockTimer); }
   $hint.classList.toggle('hidden', locked);
   if (locked) clearTimeout(hintTimer);   // мышь захвачена — подсказка не нужна
-  else hideHintSoon();                   // вышли из захвата (Esc) — снова прячем через 3 с
+  else if (isTouch) hideHintSoon();      // на телефоне подсказка уходит сама
+  /* на компьютере после Esc меню остаётся — можно снова нажать «Начать» */
   dotLocked = locked;
   refreshDot();
 });
 
 let mdx = 0, mdy = 0;
 document.addEventListener('mousemove', (e) => {
-  if (document.pointerLockElement !== canvas) return;
-  mdx += e.movementX;
-  mdy += e.movementY;
+  if (document.pointerLockElement === canvas) {
+    mdx += e.movementX;
+    mdy += e.movementY;
+    return;
+  }
+  /* резервный режим: захват недоступен — смотрим мышью без захвата (перетаскивание считается отдельно) */
+  if (mouseFallback && ready && !vrMode && !gyroMode && !dragging && !isTouch && e.target === canvas) {
+    mdx += e.movementX;
+    mdy += e.movementY;
+  }
 });
 
 let dragMoved = 0;
@@ -1602,7 +1718,8 @@ addEventListener('pointermove', (e) => {
 /* клик по объекту — поставить сноску; в pointer lock — по центру (прицел) */
 canvas.addEventListener('click', (e) => {
   if (!ready || vrMode) return;
-  return;
+  if (dragMoved > 6) { dragMoved = 0; return; }      // это было вращение обзора, не клик
+  if (document.pointerLockElement !== canvas && !isTouch) lockMouse();
   /* выбор объектов отключён */
 });
 
@@ -2024,8 +2141,20 @@ setLamp(false);   // старт — с выключенным фонариком
 /* домик между кружками — вернуться на старт (то же, что клавиша R) */
 function resetToStart() {
   leaveIntro();
-  feet.copy(mode === 'fly' ? flyStart : spawn);
   vy = 0;
+
+  /* «Домой» в полёте — возвращаем стартовый ракурс: от окон в сторону комнаты под 45° вниз */
+  if (mode === 'fly' && windowView) {
+    const off = windowView.off || 0.35;
+    feet.set(windowView.pos.x + windowView.dir.x * off,
+             floorLevel + 4.5,
+             windowView.pos.z + windowView.dir.z * off);
+    yaw = yawS = Math.atan2(-windowView.dir.x, -windowView.dir.z);
+    pitch = pitchS = -Math.PI / 4;
+    return;
+  }
+
+  feet.copy(mode === 'fly' ? flyStart : spawn);
 }
 $homeBtn.addEventListener('click', (e) => { e.stopPropagation(); resetToStart(); });
 
@@ -2215,11 +2344,36 @@ function floorY() {
 /* ═══════════════════════════ цикл ═══════════════════════════ */
 
 let fpsAcc = 0, fpsN = 0, fps = 0;
+let hudT = 0;
 const $hud = document.getElementById('hud');
 
+/* РАЗРЕШЕНИЕ — рычаг FPS, но НЕ ценой чёткости.
+   Плотность пикселей никогда не опускается ниже 1×: при 1× буфер холста
+   совпадает с размером окна в CSS-пикселях (пиксель в пиксель, без мыла).
+   На HiDPI-экране стартуем с 1.5× и можем поднять до 2×, если запас есть;
+   просело ниже 40 FPS — снижаем на 25% шагами, но не ниже 1×.
+   На обычном экране (devicePixelRatio = 1) разрешение не трогаем вообще —
+   там FPS поднимаем другими способами (модель, свет). */
 const MAX_PR = Math.min(devicePixelRatio, 2);
+const MIN_PR = 1;
 let pr = Math.min(devicePixelRatio, 1.5);
 renderer.setPixelRatio(pr);
+let prCooldown = 0;
+function adaptResolution(dt) {
+  prCooldown -= dt;
+  if (prCooldown > 0 || !ready || vrMode) return;
+  if (fps > 0 && fps < 40 && pr > MIN_PR + 1e-3) {
+    pr = Math.max(MIN_PR, +(pr - 0.25).toFixed(2));
+    renderer.setPixelRatio(pr);
+    prCooldown = 1.0;
+    console.info(`[walker] разрешение снижено до ${Math.round(pr * 100)}% (${fps} FPS)`);
+  } else if (fps > 57 && pr < MAX_PR - 1e-3) {
+    pr = Math.min(MAX_PR, +(pr + 0.25).toFixed(2));
+    renderer.setPixelRatio(pr);
+    prCooldown = 3.0;
+    console.info(`[walker] разрешение повышено до ${Math.round(pr * 100)}% (${fps} FPS)`);
+  }
+}
 
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
@@ -2231,6 +2385,7 @@ renderer.setAnimationLoop(() => {
 
   fpsAcc += dt; fpsN++;
   if (fpsAcc >= 0.5) { fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0; }
+  adaptResolution(dt);
 
   /* мышиный ввод копим за кадр и применяем один раз — иначе дёргается */
   if (mdx || mdy) { look(mdx, mdy, SENS_MOUSE); mdx = 0; mdy = 0; }
@@ -2382,12 +2537,16 @@ renderer.setAnimationLoop(() => {
 
   if (ready) updateCallouts();
 
-  if (ready) {
+  /* HUD переписываем 4 раза в секунду, а не каждый кадр: пересборка innerHTML
+     на 60 Гц — это лишний парсинг HTML и перерасчёт вёрстки на каждом кадре. */
+  hudT -= dt;
+  if (ready && hudT <= 0) {
+    hudT = 0.25;
     $hud.innerHTML =
       `<b>FPS</b> ${fps} &nbsp; <b>X</b> ${feet.x.toFixed(1)} ` +
       `<b>Y</b> ${feet.y.toFixed(1)} <b>Z</b> ${feet.z.toFixed(1)}` +
       (floorFound ? '' : ' &nbsp; <b>пол:</b> нет') +
-      ` &nbsp; <b>камера:</b> ${MODE_NAMES[mode]}`;
+      ` &nbsp; <b>камера:</b> ${MODE_NAMES[mode]} &nbsp; <b>разр.</b> ${Math.round(pr * 100)}%`;
   }
 });
 
