@@ -1,0 +1,2420 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#ffffff">
+<title>Проход по помещению</title>
+<style>
+  :root{ --fg:#14161c; --dim:#5a6070; --acc:#2f6fed; }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ margin:0; height:100%; overflow:hidden; background:#ffffff;
+             font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+             color:var(--fg); overscroll-behavior:none; touch-action:none; }
+  canvas{ display:block; }
+  #hint{ position:fixed; inset:0; display:grid; place-items:center; text-align:center;
+         background:rgba(255,255,255,.88); backdrop-filter:blur(6px); cursor:pointer;
+         padding:24px; z-index:20; transition:opacity .25s; }
+  #hint.hidden{ opacity:0; pointer-events:none; }
+  #hint .card{ max-width:420px; }
+  #hint h1{ margin:0 0 14px; font-size:19px; font-weight:600; letter-spacing:-.01em; }
+  #hint .keys{ display:grid; gap:6px; margin:18px 0 0; font-size:13.5px; color:var(--dim); }
+  #hint kbd{ display:inline-block; min-width:22px; padding:1px 6px; margin-right:6px;
+             border:1px solid #c8ccd4; border-radius:5px; background:#f3f5f8;
+             font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace; color:#333a46; }
+  #hint .cta{ margin-top:20px; padding:11px 22px; border:0; border-radius:10px;
+              background:var(--acc); color:#fff; font-size:15px; font-weight:600;
+              cursor:pointer; width:100%; }
+  /* низкие экраны (телефон в ландшафте): та же подсказка, что на планшете, но компактнее,
+     чтобы кнопка «Начать» помещалась; если всё равно не влезает — карточка прокручивается */
+  @media (max-height: 520px){
+    #hint{ padding:12px; overflow-y:auto; }
+    #hint .card{ max-width:560px; }
+    #hint h1{ font-size:16px; margin-bottom:8px; }
+    #hint .keys{ font-size:12px; gap:4px; margin-top:10px; }
+    #hint .cta{ margin-top:12px; padding:9px 16px; }
+  }
+  #load{ position:fixed; inset:0; display:grid; place-items:center; background:#ffffff;
+         z-index:30; transition:opacity .3s; }
+  #load.hidden{ opacity:0; pointer-events:none; }
+  #load .wrap{ width:min(320px,72vw); text-align:center; }
+  #load .label{ font-size:13px; color:var(--dim); margin-bottom:10px; }
+  #load .bar{ height:3px; border-radius:2px; background:#e0e4ea; overflow:hidden; }
+  #load .fill{ height:100%; width:0%; background:var(--acc); transition:width .18s ease; }
+  /* сжатый ответ: настоящий размер неизвестен — полоса «бежит» */
+  #load.indet .fill{ width:35%; transition:none; animation:loadSlide 1.1s ease-in-out infinite; }
+  @keyframes loadSlide{ 0%{ transform:translateX(-110%); } 100%{ transform:translateX(300%); } }
+  #load .pct{ margin-top:8px; font:12px ui-monospace,Menlo,monospace; color:#6b7280; }
+  #err{ position:fixed; inset:0; display:none; place-items:center; padding:28px;
+        background:#ffffff; z-index:40; text-align:center; }
+  #err.show{ display:grid; }
+  #err code{ font:13px ui-monospace,Menlo,monospace; color:#c0392b; }
+  #dot{ position:fixed; left:50%; top:50%; width:5px; height:5px; margin:-2.5px 0 0 -2.5px;
+        border-radius:50%; background:#111; opacity:.55; pointer-events:none; z-index:5;
+        box-shadow:0 0 0 1px rgba(255,255,255,.7); display:none; }
+  #dot.on{ display:block; }
+  /* перекрестие в полёте: полупрозрачное, видно и на телефоне */
+  #dot.fly{ width:22px; height:22px; margin:-11px 0 0 -11px; border-radius:0; opacity:.55;
+            background:
+              linear-gradient(#fff,#fff) 50% 0/2px 7px no-repeat,
+              linear-gradient(#fff,#fff) 50% 100%/2px 7px no-repeat,
+              linear-gradient(#fff,#fff) 0 50%/7px 2px no-repeat,
+              linear-gradient(#fff,#fff) 100% 50%/7px 2px no-repeat;
+            box-shadow:none;
+            filter:drop-shadow(0 0 1px rgba(0,0,0,.9)) drop-shadow(0 0 2px rgba(0,0,0,.45)); }
+  #dot.fly::after{ content:''; position:absolute; left:50%; top:50%; width:2px; height:2px;
+                   margin:-1px 0 0 -1px; border-radius:50%; background:#fff; }
+  #modeBtn{ position:fixed; right:14px; top:14px; z-index:12; display:none;
+            padding:11px 16px; border-radius:10px; cursor:pointer;
+            border:1px solid rgba(0,0,0,.35);
+            background:transparent; color:var(--fg);
+            font:13px/1.2 inherit; }
+  #modeBtn.on{ display:block; }
+  #modeBtn b{ color:var(--acc); }
+  #hud{ position:fixed; left:12px; bottom:10px; z-index:6; pointer-events:none;
+        font:11px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace; color:#6b7280; }
+  #hud b{ color:#3a4150; font-weight:500; }
+  #warn{ position:fixed; left:50%; top:14px; transform:translateX(-50%); z-index:15;
+         max-width:min(560px,92vw); padding:10px 16px; border-radius:10px;
+         background:rgba(120,50,20,.92); border:1px solid rgba(255,160,90,.4);
+         color:#ffe2cc; font-size:13px; line-height:1.45; display:none; }
+  #warn.show{ display:block; }
+  /* джойстики: круг, внутри — тёмный круг-ползунок */
+  .stick{ position:fixed; bottom:22px; width:120px; height:120px; z-index:14;
+          border-radius:50%; border:2px solid rgba(0,0,0,.35);
+          background:transparent; touch-action:none; user-select:none; }
+  #pad{ left:22px; }
+  #lookpad{ right:22px; }
+  .stick .knob{ position:absolute; left:50%; top:50%; width:52px; height:52px;
+                margin:-26px 0 0 -26px; border-radius:50%; background:#16181f;
+                box-shadow:0 1px 4px rgba(0,0,0,.35); pointer-events:none;
+                transition:transform .06s linear; }
+  .stick .ico{ position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
+  .stick .knob svg{ position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
+  /* кнопки «вверх»/«вниз» в режиме полёта: маленькие круги с чёрной стрелкой
+     у джойстика движения (#pad); видны только в полёте — класс .on ставит setMode.
+     Обе кнопки — над «своими» джойстиками, центр на окружности радиуса ~83px от центра
+     джойстика (60+21+2px зазор): «вниз» — у левого (движение), «вверх» — у правого (обзор). */
+  .flyBtn{ position:fixed; bottom:133px; width:42px; height:42px; padding:0; z-index:14;
+           border-radius:50%; border:2px solid rgba(0,0,0,.35); background:transparent;
+           color:#111; display:none; place-items:center; cursor:pointer;
+           touch-action:none; user-select:none; -webkit-tap-highlight-color:transparent; }
+  .flyBtn.on{ display:grid; }
+  .flyBtn.act{ background:rgba(0,0,0,.14); }
+  .flyBtn svg{ width:24px; height:24px; display:block; pointer-events:none; }
+  #flyUp{ right:20px; }     /* справа у правого джойстика (зеркально «вниз») */
+  #flyDn{ left:20px; }      /* слева у левого джойстика */
+  /* кнопка «на старт» — по центру между кружками, с домиком */
+  #homeBtn{ position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:14;
+            width:60px; height:60px; padding:0; border-radius:0; cursor:pointer;
+            display:grid; place-items:center; color:#fff;
+            border:0; background:transparent; box-shadow:none;
+            filter:drop-shadow(0 1px 3px rgba(0,0,0,.6));
+            -webkit-tap-highlight-color:transparent; }
+  #homeBtn:active{ transform:translateX(-50%) scale(.94); }
+  #homeBtn svg{ width:28px; height:28px; display:block; pointer-events:none; }
+  /* кнопка схемы управления джойстиками в полёте (квадрокоптер / обычная) — над домиком */
+  #quadBtn{ position:fixed; left:50%; bottom:90px; transform:translateX(-50%); z-index:14;
+            width:46px; height:46px; padding:0; border-radius:50%; cursor:pointer;
+            display:none; place-items:center;
+            border:1px solid rgba(0,0,0,.35); background:transparent;
+            color:var(--fg); -webkit-tap-highlight-color:transparent; }
+  #quadBtn.on{ display:grid; }   /* видна только в режиме «полёт» — класс ставит setMode */
+  #quadBtn:active{ transform:translateX(-50%) scale(.94); }
+  #quadBtn svg{ width:26px; height:26px; display:block; pointer-events:none; }
+  #quadBtn.quad{ border-color:var(--acc); color:var(--acc); }
+  /* круглая кнопка фонарика слева сверху */
+  #lampBtn{ position:fixed; left:14px; top:14px; z-index:12; width:46px; height:46px;
+            padding:0; border-radius:50%; cursor:pointer; display:grid; place-items:center;
+            border:1px solid rgba(0,0,0,.35); background:transparent;
+            color:var(--fg);
+            -webkit-tap-highlight-color:transparent; }
+  #lampBtn svg{ width:22px; height:22px; display:block; pointer-events:none; }
+  #lampBtn .slash{ display:none; }
+  #lampBtn.off{ color:#9aa1ae; background:transparent; }
+  #lampBtn.off .rays{ display:none; }
+  #lampBtn.off .slash{ display:block; }
+  /* круглая кнопка «во весь экран» — рядом с фонариком */
+  #fsBtn{ position:fixed; left:70px; top:14px; z-index:12; width:46px; height:46px;
+          padding:0; border-radius:50%; cursor:pointer; display:none; place-items:center;
+          border:1px solid rgba(0,0,0,.35); background:transparent;
+          color:var(--fg); -webkit-tap-highlight-color:transparent; }
+  #fsBtn.on{ display:grid; }
+  #fsBtn svg{ width:22px; height:22px; display:block; pointer-events:none; }
+  #fsBtn .shrink{ display:none; }
+  #fsBtn.fs .expand{ display:none; }
+  #fsBtn.fs .shrink{ display:block; }
+  /* круглая кнопка музыки — рядом с «во весь экран» (слева сверху) */
+  #musicBtn{ position:fixed; left:126px; top:14px; z-index:12; width:46px; height:46px;
+             padding:0; border-radius:50%; cursor:pointer; display:none; place-items:center;
+             border:1px solid rgba(0,0,0,.35); background:transparent;
+             color:var(--fg); -webkit-tap-highlight-color:transparent; }
+  #musicBtn.on{ display:grid; }
+  #musicBtn svg{ width:22px; height:22px; display:block; pointer-events:none; }
+  #musicBtn .slash{ display:none; }
+  #musicBtn.off{ color:#9aa1ae; }
+  #musicBtn.off .wave{ display:none; }
+  #musicBtn.off .slash{ display:block; }
+  body.vr #musicBtn{ display:none !important; }
+  /* кнопки справа сверху: стены, гироскоп; VR — подсказка по центру каждого глаза, выход */
+  #wallsBtn{ position:fixed; right:14px; top:64px; z-index:12; display:none;
+             padding:11px 16px; border-radius:10px; cursor:pointer;
+             border:1px solid rgba(0,0,0,.35);
+             background:transparent; color:var(--fg);
+             font:13px/1.2 inherit; }
+  #wallsBtn.on{ display:block; }
+  #wallsBtn b{ color:var(--acc); }
+  #gyroBtn{ position:fixed; right:14px; top:112px; z-index:12; display:none;
+            padding:11px 16px; border-radius:10px; cursor:pointer;
+            border:1px solid rgba(0,0,0,.35);
+            background:transparent; color:var(--fg);
+            font:13px/1.2 inherit; }
+  #gyroBtn.on{ display:block; }
+  #gyroBtn.act{ border-color:var(--acc); color:var(--acc); }
+  body.vr #gyroBtn{ display:none !important; }
+  /* круглая кнопка VR (очки) — справа под гироскопом */
+  #vrBtn{ position:fixed; right:14px; top:160px; z-index:12; width:46px; height:46px;
+          padding:0; border-radius:50%; cursor:pointer; display:none; place-items:center;
+          border:1px solid rgba(0,0,0,.35); background:transparent;
+          color:var(--fg); -webkit-tap-highlight-color:transparent; }
+  #vrBtn.on{ display:grid; }
+  #vrBtn svg{ width:26px; height:26px; display:block; pointer-events:none; }
+  body.vr #vrBtn{ display:none !important; }
+  body.gyro #lookpad{ display:none; }
+  body.vr #wallsBtn, body.vr #modeBtn, body.vr .stick, body.vr #hud, body.vr #dot,
+  body.vr #lampBtn, body.vr #homeBtn, body.vr #fsBtn, body.vr #quadBtn, body.vr .flyBtn,
+  #vrMsg{ position:fixed; inset:0; z-index:15; display:none; pointer-events:none; }
+  body.vr #vrMsg{ display:flex; }
+  #vrMsg div{ width:50%; display:flex; align-items:center; justify-content:center; padding:0 10px; }
+  #vrMsg span{ padding:8px 14px; border-radius:10px; background:rgba(255,255,255,.85);
+               font-size:14px; line-height:1.3; color:#14161c; text-align:center;
+               opacity:0; transition:opacity .25s; }
+  #vrMsg span.show{ opacity:1; }
+  #vrExit{ position:fixed; left:10px; top:10px; z-index:16; display:none;
+           width:42px; height:42px; border-radius:10px; cursor:pointer;
+           border:1px solid rgba(0,0,0,.25); background:rgba(255,255,255,.8);
+           color:#14161c; font:16px/1 system-ui,sans-serif; }
+  body.vr #vrExit{ display:block; }
+  /* сноски: ставятся кликом по объекту, клик по сноске — убрать */
+  #callouts{ position:fixed; inset:0; z-index:8; pointer-events:none; overflow:hidden; }
+  body.vr #callouts{ display:none; }
+  .callout{ position:absolute; display:flex; align-items:center; gap:5px;
+            transform:translate(-11px,-50%); white-space:nowrap; pointer-events:auto; cursor:pointer; }
+  .callout b{ width:22px; height:22px; flex:0 0 22px; border-radius:50%;
+              background:var(--acc); color:#fff; font:600 12px/22px system-ui,sans-serif;
+              text-align:center; box-shadow:0 1px 4px rgba(0,0,0,.35); }
+  .callout span{ padding:2px 8px; border-radius:6px;
+                 background:rgba(255,255,255,.93); border:1px solid rgba(0,0,0,.22);
+                 color:#14161c; font-size:12px; line-height:1.5;
+                 box-shadow:0 1px 4px rgba(0,0,0,.18); }
+</style>
+</head>
+<body>
+<div id="dot"></div>
+<div id="hud"></div>
+<div id="callouts"></div>
+<div id="warn"></div>
+<button id="lampBtn" aria-label="Фонарик" aria-pressed="false" title="Фонарик (L)">
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M8.5 3 h7 v1.8 l-2.2 3.2 h-2.6 L8.5 4.8 Z" fill="currentColor"/>
+    <rect x="10.2" y="8.6" width="3.6" height="11.4" rx="1.4" fill="currentColor"/>
+    <g class="rays" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+      <path d="M4.2 5.5 L6 7.3"/><path d="M19.8 5.5 L18 7.3"/>
+      <path d="M3 9.2 L5.4 9.2"/><path d="M21 9.2 L18.6 9.2"/>
+    </g>
+    <path class="slash" d="M5 5 L19 19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  </svg>
+</button>
+<button id="fsBtn" aria-label="Во весь экран" aria-pressed="false" title="Во весь экран (F)">
+  <svg class="expand" viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 9 V4 H9"/><path d="M15 4 H20 V9"/>
+      <path d="M20 15 V20 H15"/><path d="M9 20 H4 V15"/>
+    </g>
+  </svg>
+  <svg class="shrink" viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 4 V9 H4"/><path d="M15 9 H20 V4"/>
+      <path d="M15 20 V15 H20"/><path d="M9 15 H4 V20"/>
+    </g>
+  </svg>
+</button>
+<button id="modeBtn">Камера: <b>полёт</b></button>
+<button id="wallsBtn">Прозр.: <b>22%</b></button>
+<button id="gyroBtn">📱 Гироскоп</button>
+<button id="vrBtn" aria-label="VR режим" title="VR режим (картонный шлем)">
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="7" cy="13.5" r="3.6"/>
+      <circle cx="17" cy="13.5" r="3.6"/>
+      <path d="M10.6 13.5 Q12 12.2 13.4 13.5"/>
+      <path d="M3.8 10.7 L2.3 7.6"/>
+      <path d="M20.2 10.7 L21.7 7.6"/>
+    </g>
+  </svg>
+</button>
+<div id="vrMsg"><div><span></span></div><div><span></span></div></div>
+<button id="vrExit" aria-label="Выйти из VR">✕</button>
+<div id="pad" class="stick">
+  <svg class="ico" viewBox="0 0 120 120" aria-hidden="true">
+    <g fill="none" stroke="rgba(0,0,0,.45)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M52 19 L60 11 L68 19"/>
+      <path d="M52 101 L60 109 L68 101"/>
+      <path d="M19 52 L11 60 L19 68"/>
+      <path d="M101 52 L109 60 L101 68"/>
+    </g>
+  </svg>
+  <div class="knob"></div>
+</div>
+<button id="flyUp" class="flyBtn" aria-label="Выше" title="Вверх (Space)">
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 19 V5"/><path d="M6.5 10.5 L12 5 L17.5 10.5"/>
+    </g>
+  </svg>
+</button>
+<button id="flyDn" class="flyBtn" aria-label="Ниже" title="Вниз (Q)">
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 5 V19"/><path d="M6.5 13.5 L12 19 L17.5 13.5"/>
+    </g>
+  </svg>
+</button>
+<div id="lookpad" class="stick">
+  <div class="knob">
+    <svg viewBox="0 0 52 52" aria-hidden="true">
+      <ellipse cx="26" cy="26" rx="15" ry="8.5" fill="none" stroke="#ffffff" stroke-width="2"/>
+      <path d="M38 21 L44 26 L38 31" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  </div>
+</div>
+<button id="homeBtn" aria-label="Вернуться в исходное положение" title="На старт (R)">
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.5 11.5 L12 4 L20.5 11.5"/>
+      <path d="M6 10 V20 H18 V10"/>
+      <path d="M10 20 V14.5 H14 V20"/>
+    </g>
+  </svg>
+</button>
+<audio id="bgm" src="Lokijar - reloadZ.ogg" loop preload="auto"></audio>
+<button id="musicBtn" aria-label="Музыка: вкл" aria-pressed="true" title="Музыка: вкл — нажмите, чтобы переключить (M)">
+  <svg class="wave" viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 9.5 H7.5 L12 5.5 V18.5 L7.5 14.5 H4 Z" fill="currentColor" stroke="none"/>
+      <path d="M15.5 9 Q17.5 12 15.5 15"/>
+      <path d="M18 6.5 Q21.5 12 18 17.5"/>
+    </g>
+  </svg>
+  <svg class="slash" viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 9.5 H7.5 L12 5.5 V18.5 L7.5 14.5 H4 Z" fill="currentColor" stroke="none"/>
+      <path d="M15 9.5 L20 14.5"/><path d="M20 9.5 L15 14.5"/>
+    </g>
+  </svg>
+</button>
+<button id="quadBtn" aria-label="Управление полётом: квадрокоптер" aria-pressed="true" title="Управление полётом: квадрокоптер">
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="4.6" cy="5.2" rx="2.9" ry="1.15"/>
+      <ellipse cx="19.4" cy="5.2" rx="2.9" ry="1.15"/>
+      <ellipse cx="4.6" cy="18.8" rx="2.9" ry="1.15"/>
+      <ellipse cx="19.4" cy="18.8" rx="2.9" ry="1.15"/>
+      <path d="M6.7 6.9 L9.9 10.1"/>
+      <path d="M17.3 6.9 L14.1 10.1"/>
+      <path d="M6.7 17.1 L9.9 13.9"/>
+      <path d="M17.3 17.1 L14.1 13.9"/>
+    </g>
+    <rect x="9.4" y="9.4" width="5.2" height="5.2" rx="1.3" fill="currentColor"/>
+  </svg>
+</button>
+<div id="load">
+  <div class="wrap">
+    <div class="label">Загрузка помещения…</div>
+    <div class="bar"><div class="fill" id="fill"></div></div>
+    <div class="pct" id="pct">0%</div>
+  </div>
+</div>
+<div id="hint" class="hidden">
+  <div class="card">
+    <h1>Проход по помещению</h1>
+    <div class="keys" id="hintKeys"></div>
+    <button class="cta" id="start">Начать</button>
+  </div>
+</div>
+<div id="err">
+  <div>
+    <p style="font-size:17px;margin:0 0 10px">Не удалось загрузить модель</p>
+    <p style="color:#5a6070;font-size:14px;margin:0">
+      Положите файл <code>room.glb</code> рядом с этим <code>index.html</code><br>
+      и откройте страницу с сервера.
+    </p>
+    <p style="color:#6b7280;font-size:12px;margin:18px 0 0" id="errMsg"></p>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+
+/* ═══════════════════════════ настройки ═══════════════════════════ */
+
+const MODEL      = 'room.glb';
+const EYE        = 1.62;    // высота глаз, м
+const RADIUS     = 0.22;    // радиус игрока, м
+const WALK       = 2.2;     // м/с
+const RUN        = 4.5;
+const GRAVITY    = 9.8;
+const JUMP       = 3.4;
+const FLY_SPEED  = 3.0;     // м/с — скорость полёта
+const SENS_MOUSE = 0.0022;
+const SENS_TOUCH = 0.0040;
+const STICK_TURN_YAW   = 1.2;   // правый круг: рад/с на полном отклонении (было 2.4)
+const STICK_TURN_PITCH = 0.9;   // было 1.8
+
+/* если модель в мм и её не уменьшили — масштаб задаётся здесь вручную */
+const AUTO_FIX_SCALE = true;
+
+/* Если старт всё равно не там, где надо — впишите точку вручную.
+   X, Y, Z — как в HUD внизу слева (Y — уровень пола под ногами). */
+const SPAWN_MANUAL = null;   // например: { x: 1.0, y: 0.0, z: -2.0 }
+
+const isTouch = matchMedia('(pointer: coarse)').matches;
+
+/* ═══════════════════════════ рендерер ═══════════════════════════ */
+
+const renderer = new THREE.WebGLRenderer({ antialias:true, powerPreference:'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 15;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xb7d2ea);
+scene.fog = new THREE.Fog(0xc5dced, 40, 120);
+
+/* ── небо: градиентный купол вокруг всей сцены ──
+   Цвета заданы на canvas и выводятся без тонмаппинга (toneMapped:false),
+   поэтому экспозиция сцены (15) на небо не влияет — оно всегда голубое. */
+function makeSkyDome() {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 512;
+  const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 512);
+  gr.addColorStop(0.00, '#1d4e86');   // зенит — чуть темнее
+  gr.addColorStop(0.30, '#3d7bb8');
+  gr.addColorStop(0.46, '#7eafd4');
+  gr.addColorStop(0.50, '#c5dced');   // линия горизонта
+  gr.addColorStop(0.53, '#a8bccb');
+  gr.addColorStop(1.00, '#6e7c8c');   // ниже горизонта — дальняя земля
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 1024, 512);
+
+  /* солнце втрое меньше прежнего (диск ~11 px вместо 34) */
+  const sx = 760, sy = 150, R = 11;
+  const glow = g.createRadialGradient(sx, sy, R * 0.4, sx, sy, R * 5);
+  glow.addColorStop(0.00, 'rgba(255,244,210,0.85)');
+  glow.addColorStop(0.25, 'rgba(255,220,140,0.35)');
+  glow.addColorStop(1.00, 'rgba(255,220,140,0)');
+  g.fillStyle = glow;
+  g.beginPath(); g.arc(sx, sy, R * 5, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fff6d8';
+  g.beginPath(); g.arc(sx, sy, R, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fffef4';
+  g.beginPath(); g.arc(sx - 2, sy - 2, R * 0.45, 0, Math.PI * 2); g.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const geo = new THREE.SphereGeometry(320, 32, 24);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false
+  });
+  const sky = new THREE.Mesh(geo, mat);
+  sky.name = 'sky';
+  sky.renderOrder = -1;       // рисуется раньше всего остального
+  sky.frustumCulled = false;  // камера всегда внутри купола
+  scene.add(sky);
+  return sky;
+}
+makeSkyDome();
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.05, 400);
+camera.rotation.order = 'YXZ';
+
+/* две камеры для стерео-режима VR (левый и правый глаз) */
+const cameraL = new THREE.PerspectiveCamera(70, 1, 0.05, 400);
+const cameraR = new THREE.PerspectiveCamera(70, 1, 0.05, 400);
+
+/* Свет. Помещения из Компаса приходят без источников света, а glTF их
+   всё равно не переносит — поэтому светим из кода.
+   Яркость можно менять клавишами [ и ] — крутится общая экспозиция. */
+const hemi = new THREE.HemisphereLight(0xffffff, 0xc2c8d4, 5.5);
+scene.add(hemi);
+scene.add(new THREE.AmbientLight(0xffffff, 8.5));   // общий свет: было 3.5 (+5)
+
+const key = new THREE.DirectionalLight(0xfff0dc, 12.0);   // основной свет: было 4.0, тёплый оттенок
+key.position.set(6, 12, 8);
+scene.add(key);
+const key2 = new THREE.DirectionalLight(0xffffff, 3.0);
+key2.position.set(-7, 10, -6);
+scene.add(key2);
+const fill = new THREE.DirectionalLight(0xdfe6ff, 2.0);
+fill.position.set(0, 6, 0);
+fill.target.position.set(0, 0, 0);
+scene.add(fill);
+scene.add(fill.target);
+
+/* ФОНАРИК: светит от глаз туда, куда смотрите. В помещении без
+   запечённого света это главный источник видимости.
+   Вкл/выкл — клавиша L. */
+const lamp = new THREE.PointLight(0xfff4e0, 40, 40, 1.2);
+lamp.position.set(0, 0, 0.15);
+camera.add(lamp);
+scene.add(camera);   // без этого свет от камеры не работает
+
+/* ═══════════════════════════ состояние игрока ═══════════════════════════ */
+
+const feet = new THREE.Vector3(0, 0.02, 1.2);
+const spawn = feet.clone();
+let yaw = 0, pitch = 0, vy = 0, onGround = false;
+let yawS = 0, pitchS = 0;   // сглаженные углы — по ним и камера, и шаг
+let colliders = [];
+let floorMeshes = [];   // вся геометрия — по ней ищем пол
+let darkened = 0;       // сколько материалов пришлось осветлить
+let floorFound = false;
+let floorBase = null;   // уровень пола — ниже падать нельзя
+let floorLevel = 0;     // ровный пол: одна высота на всё помещение
+let ceilingY = null;    // верх модели — уровень «потолка»
+let ceilB = null;       // границы крыши {minX,maxX,minZ,maxZ}
+let flyB = null;        // границы полёта {minX,maxX,minZ,maxZ,minY,maxY}
+let flyStart = null;    // откуда начинается полёт
+let intro = null;       // стартовый вид { pos }: камера в центре помещения, смотрит вниз; null — вид закончился
+let mode = 'fly';       // 'floor' | 'ceiling' | 'fly' — старт в полёте
+/* схема джойстиков в полёте: 'quad' — как на квадрокоптере (Mode 2),
+   'plain' — прежняя (левый круг — идти/вбок, правый — поворот обзора). Выбор помнится в браузере. */
+let flyScheme = 'quad';
+try {
+  const sv = localStorage.getItem('walker_fly_scheme_v1');
+  if (sv === 'quad' || sv === 'plain') flyScheme = sv;
+} catch (e) { /* localStorage недоступен — остаёмся на квадрокоптере */ }
+const MODE_NAMES = { floor: 'пол', ceiling: 'потолок', fly: 'полёт' };
+let wallMeshes = [];    // стены (высокие тонкие меши) — их делаем прозрачными
+let wallsTransparent = true;
+let wallOpacity = 0.22; // текущая прозрачность модели: 1 — непрозрачная, 0 — невидимая
+let vrMode = false;        // стерео-режим для телефона (картонный шлем)
+let vrWalking = false;     // идём ли сейчас (тап по экрану)
+let vrCalibrated = false;
+let gyroMode = false;      // обзор поворотом телефона (без стерео)
+let vrYawOffset = 0;
+const VR_IPD = 0.064;      // расстояние между глазами, м
+let doorMeshesRef = [];   // дверные полотна — сквозь них можно пройти
+
+const $load = document.getElementById('load');
+const $fill = document.getElementById('fill');
+const $pct  = document.getElementById('pct');
+const $hint = document.getElementById('hint');
+const $keys = document.getElementById('hintKeys');
+const $err  = document.getElementById('err');
+const $warn = document.getElementById('warn');
+const $modeBtn = document.getElementById('modeBtn');
+const $wallsBtn = document.getElementById('wallsBtn');
+const $gyroBtn = document.getElementById('gyroBtn');
+const $vrBtn   = document.getElementById('vrBtn');
+const $vrExit = document.getElementById('vrExit');
+const $vrMsg  = document.getElementById('vrMsg');
+const $callouts = document.getElementById('callouts');
+const $lampBtn = document.getElementById('lampBtn');
+const $fsBtn  = document.getElementById('fsBtn');
+const $homeBtn = document.getElementById('homeBtn');
+const $quadBtn = document.getElementById('quadBtn');
+const $flyUp = document.getElementById('flyUp');
+const $flyDn = document.getElementById('flyDn');
+
+/* Подсказка на старте — одна для всех устройств: тот же вид, что на планшете
+   (плашки клавиш <kbd> и текст), независимо от сенсорного экрана. */
+$keys.innerHTML = `<div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> идти</div>
+     <div><kbd>мышь</kbd> смотреть</div>
+     <div><kbd>Shift</kbd> бежать</div>
+     <div><kbd>Space</kbd> прыжок &nbsp; <kbd>Q</kbd> вниз (в полёте)</div>
+     <div><kbd>клик</kbd> сноска на объекте &nbsp; <kbd>клик по номеру</kbd> убрать &nbsp; <kbd>клик по тексту</kbd> изменить подпись</div>
+     <div><kbd>Z</kbd> убрать последнюю &nbsp; <kbd>X</kbd> убрать все &nbsp; <kbd>ПКМ</kbd> по сноске — убрать</div>
+     <div><kbd>R</kbd> на старт &nbsp; <kbd>[</kbd> <kbd>]</kbd> яркость &nbsp; <kbd>L</kbd> фонарик &nbsp; <kbd>F</kbd> во весь экран &nbsp; <kbd>T</kbd> прозр. &nbsp; <kbd>C</kbd> режим камеры &nbsp; <kbd>Esc</kbd> выйти</div>`;
+
+const draco = new DRACOLoader()
+  .setDecoderPath('https://unpkg.com/three@0.169.0/examples/jsm/libs/draco/');
+
+const loader = new GLTFLoader().setDRACOLoader(draco);
+const clock  = new THREE.Clock();
+let ready = false;
+
+/* ═══════════════════════════ вспомогательные лучи ═══════════════════════════ */
+
+const rayDown = new THREE.Raycaster();
+const DOWN = new THREE.Vector3(0, -1, 0);
+const _v = new THREE.Vector3();
+
+/* высота пола под точкой (x, z), если смотреть вниз с высоты fromY */
+function floorUnder(x, z, fromY, far) {
+  rayDown.set(_v.set(x, fromY, z), DOWN);
+  rayDown.far = far;
+  const targets = floorMeshes.length ? floorMeshes : colliders;
+  const hit = rayDown.intersectObjects(targets, false)[0];
+  return hit ? hit.point.y : null;
+}
+
+/* Самая нижняя поверхность на вертикальной линии — это и есть пол.
+   Луч сверху сначала попадает в потолок, поэтому берём НЕ первый хит,
+   а минимальный по высоте из всех попаданий. */
+function floorBottom(x, z, fromY, far) {
+  rayDown.set(_v.set(x, fromY, z), DOWN);
+  rayDown.far = far;
+  const targets = floorMeshes.length ? floorMeshes : colliders;
+  const hits = rayDown.intersectObjects(targets, false);
+  let lowest = null;
+  for (const h of hits) {
+    if (lowest === null || h.point.y < lowest) lowest = h.point.y;
+  }
+  return lowest;
+}
+
+/* есть ли вокруг точки свободное место: не стоим ли внутри стены или мебели */
+const _d2 = new THREE.Vector3();
+function hasClearance(x, y, z) {
+  for (const h of [0.45, 0.95]) {
+    for (const d of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      rayDown.set(_v.set(x, y + h, z), _d2.set(d[0], 0, d[1]));
+      rayDown.far = RADIUS + 0.08;
+      if (rayDown.intersectObjects(colliders, false).length) return false;
+    }
+  }
+  return true;
+}
+
+/* ═══════════════════════════ пол и старт по сетке лучей ═══════════════════════════ */
+
+/* расстояние до ближайшей стены/предмета по горизонтали в 8 сторон, м */
+const _fd = new THREE.Vector3();
+function freeDistAt(x, y, z, maxDist) {
+  let best = maxDist;
+  for (const h of [0.5, 1.1]) {
+    for (let a = 0; a < 8; a++) {
+      const ang = a * Math.PI / 4;
+      rayDown.set(_v.set(x, y + h, z), _fd.set(Math.cos(ang), 0, Math.sin(ang)));
+      rayDown.far = maxDist;
+      const hit = rayDown.intersectObjects(colliders, false)[0];
+      if (hit && hit.distance < best) best = hit.distance;
+    }
+  }
+  return best;
+}
+
+/* Пол = самый частый уровень по сетке лучей вниз (а не самый низ габарита:
+   ниже пола бывают фундамент, подземные части и «мусор» из CAD).
+   Старт = самая просторная точка на этом полу (максимум до ближайшей стены). */
+function findFloorAndSpawn(wb) {
+  const ws = wb.getSize(new THREE.Vector3());
+  const top = wb.max.y + 0.5;
+  const far = ws.y + 2;
+
+  const nx = Math.max(6, Math.min(40, Math.ceil(ws.x / 0.35)));
+  const nz = Math.max(6, Math.min(40, Math.ceil(ws.z / 0.35)));
+  const dx = ws.x / nx, dz = ws.z / nz;
+
+  const samples = [];
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < nz; j++) {
+      const x = wb.min.x + (i + 0.5) * dx;
+      const z = wb.min.z + (j + 0.5) * dz;
+      const y = floorBottom(x, z, top, far);
+      if (y !== null) samples.push({ x, z, y });
+    }
+  }
+  if (!samples.length) return null;
+
+  /* уровень пола — самый частый по сетке */
+  const buckets = new Map();
+  for (const s of samples) {
+    const k = Math.round(s.y / 0.1);
+    let b = buckets.get(k);
+    if (!b) { b = { n: 0, sum: 0 }; buckets.set(k, b); }
+    b.n++; b.sum += s.y;
+  }
+  let bestK = null, bestN = -1;
+  for (const [k, b] of buckets) {
+    if (b.n > bestN) { bestN = b.n; bestK = k; }
+  }
+  const level = buckets.get(bestK).sum / bestN;
+
+  /* точки на этом полу */
+  const cands = samples.filter(s => Math.abs(s.y - level) < 0.15);
+  if (!cands.length) return null;
+
+  let cx = 0, cz = 0;
+  for (const c of cands) { cx += c.x; cz += c.z; }
+  cx /= cands.length; cz /= cands.length;
+
+  /* старт — в центре комнаты: ближайшая к центру пола свободная точка */
+  const maxDist = Math.max(ws.x, ws.z, 10);
+  let best = null, bestD = Infinity;
+  for (const c of cands) {
+    if (!hasClearance(c.x, level, c.z)) continue;
+    const dCen = Math.hypot(c.x - cx, c.z - cz);
+    if (dCen < bestD) {
+      bestD = dCen;
+      best = { x: c.x, y: level, z: c.z, free: freeDistAt(c.x, level, c.z, maxDist) };
+    }
+  }
+  return best;
+}
+
+/* ═══════════════════════════ поиск пола и старта ═══════════════════════════ */
+
+/*
+  Ищем пол автоматически:
+   - берём габаритный ящик модели
+   - бросаем лучи вниз из нескольких точек внутри
+   - выбираем самую нижнюю найденную поверхность — это и есть пол
+  Если ничего не нашли — создаём страховочную плоскость, чтобы игрок не падал.
+*/
+/* Если в модели пола нет — строим его сами. Тонкая плоскость по низу
+   габарита, видимая, из того же материала, что и стены по цвету. */
+function makeFloorPlane(box) {
+  const size = box.getSize(new THREE.Vector3());
+  const geo = new THREE.PlaneGeometry(Math.max(size.x, 1), Math.max(size.z, 1));
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x16181c, roughness: 0.95, metalness: 0.0, side: THREE.DoubleSide
+  });
+  const m = new THREE.Mesh(geo, mat);
+  m.rotation.x = -Math.PI / 2;
+  m.position.set((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2);
+  m.name = 'auto_floor';
+  m.receiveShadow = true;
+  scene.add(m);
+  if (colliders) colliders.push(m);
+  if (floorMeshes) floorMeshes.push(m);
+  console.warn(`[walker] в модели пола нет — построил свой на Y=${box.min.y.toFixed(2)}`);
+  return m;
+}
+
+/* ── тёмный пол модели: лучами вниз находим меши, лежащие на уровне пола,
+   и перекрашиваем их материалы в тёмный цвет ── */
+const FLOOR_DARK = 0x14161a;
+
+function darkenModelFloor(level, wb) {
+  const ws = wb.getSize(new THREE.Vector3());
+  const nx = Math.max(4, Math.min(20, Math.ceil(ws.x / 0.4)));
+  const nz = Math.max(4, Math.min(20, Math.ceil(ws.z / 0.4)));
+  const targets = colliders.length ? colliders : floorMeshes;
+  const found = new Set();
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < nz; j++) {
+      const x = wb.min.x + (i + 0.5) * ws.x / nx;
+      const z = wb.min.z + (j + 0.5) * ws.z / nz;
+      rayDown.set(_v.set(x, level + 0.35, z), DOWN);
+      rayDown.far = 0.7;
+      const hits = rayDown.intersectObjects(targets, false);
+      if (hits.length && Math.abs(hits[0].point.y - level) < 0.08) found.add(hits[0].object);
+    }
+  }
+  let n = 0, skipped = 0;
+  for (const o of found) {
+    /* на уровне пола стоят и стены с мебелью — их не трогаем:
+       перекрашиваем только плоские меши, у которых верх на уровне пола */
+    const bb = new THREE.Box3().setFromObject(o);
+    if (bb.max.y > level + 0.12) { skipped++; continue; }
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      if (!m || !m.color) continue;
+      m.color.setHex(FLOOR_DARK);
+      m.needsUpdate = true;
+      n++;
+    }
+  }
+  console.info(`[walker] тёмный пол: мешей ${found.size - skipped}, пропущено высоких ${skipped}, материалов ${n}`);
+}
+
+function findSpawn(root) {
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+
+  const top = box.max.y - 0.05;
+  const far = size.y + 1.0;
+
+  const probes = [[center.x, center.z]];
+  for (const fx of [0.25, 0.5, 0.75]) {
+    for (const fz of [0.25, 0.5, 0.75]) {
+      probes.push([box.min.x + size.x * fx, box.min.z + size.z * fz]);
+    }
+  }
+
+  const cands = [];
+  for (const [x, z] of probes) {
+    const y = floorBottom(x, z, top, far);
+    if (y === null) continue;
+    cands.push({ x, y, z });
+  }
+  cands.sort((a, b) => a.y - b.y);
+
+  console.info(`[walker] модель по Y: ${box.min.y.toFixed(2)} … ${box.max.y.toFixed(2)} ` +
+               `(высота ${size.y.toFixed(2)} м)`);
+  console.info('[walker] пробы пола: ' + (cands.length ? cands.map(c =>
+      `(${c.x.toFixed(1)},${c.z.toFixed(1)})→${c.y.toFixed(2)}` +
+      (hasClearance(c.x, c.y, c.z) ? '' : ' занято')
+    ).join(' | ') : 'ни одна не попала'));
+
+  /* пол не может быть выше нижней трети модели */
+  const floorCeil = box.min.y + size.y * 0.35;
+  const low = cands.filter(c => c.y <= floorCeil);
+  const pick = (arr) => arr.find(c => hasClearance(c.x, c.y, c.z)) || arr[0] || null;
+
+  let best = pick(low);
+
+  if (!best) {
+    /* Пола в модели нет — строим. */
+    makeFloorPlane(box);
+    floorFound = false;
+    floorBase = box.min.y;
+    feet.set(center.x, box.min.y + 0.02, center.z);
+    spawn.copy(feet);
+
+    /* если центр занят мебелью — ищем свободную точку */
+    for (const [x, z] of probes) {
+      if (hasClearance(x, box.min.y, z)) { feet.set(x, box.min.y + 0.02, z); spawn.copy(feet); break; }
+    }
+
+    $warn.classList.add('show');
+    $warn.textContent = 'В модели не было пола — построен автоматический пол. ' +
+                        'Если он виден неправильно, сообщите.';
+    setTimeout(() => $warn.classList.remove('show'), 6000);
+    return;
+  }
+
+  floorFound = true;
+  floorBase = best.y;
+  feet.set(best.x, best.y + 0.02, best.z);
+  spawn.copy(feet);
+  console.info(`[walker] пол найден на Y=${best.y.toFixed(2)}, старт ` +
+               `(${best.x.toFixed(2)}, ${best.z.toFixed(2)})`);
+}
+
+/* Прозрачность стен: кнопка «Прозр.» перебирает уровни по кругу
+   50 → 22 → 10 → 50%. Клавиша T — то же самое. */
+const OPACITY_STEPS = [0.5, 0.22, 0.1];
+
+function applyOpacity(value) {
+  wallOpacity = value;
+  wallsTransparent = value < 0.99;
+  if ($wallsBtn) {
+    $wallsBtn.innerHTML = 'Прозр.: <b>' + Math.round(value * 100) + '%</b>';
+  }
+  for (const o of wallMeshes) {
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      const solid = value >= 0.99;
+      mat.transparent = !solid;
+      mat.opacity     = value;
+      mat.depthWrite  = solid;
+      mat.needsUpdate = true;
+    }
+  }
+}
+
+function cycleWallOpacity() {
+  const i = OPACITY_STEPS.findIndex(s => Math.abs(s - wallOpacity) < 0.02);
+  applyOpacity(OPACITY_STEPS[(i < 0 ? 0 : i + 1) % OPACITY_STEPS.length]);
+  console.info('[walker] прозрачность стен: ' + Math.round(wallOpacity * 100) + '%');
+}
+
+function toggleWallsXray() {
+  cycleWallOpacity();
+}
+
+/* Прицел по центру: в полёте — перекрестие всегда (в том числе на телефоне),
+   в остальных режимах — точка, только когда захвачена мышь (pointer lock). */
+let dotLocked = false;
+function refreshDot() {
+  const dot = document.getElementById('dot');
+  const fly = mode === 'fly';
+  dot.classList.toggle('fly', fly);
+  dot.classList.toggle('on', fly || dotLocked);
+}
+
+/* Высота глаз: в режиме «пол» — 3/5 высоты помещения от пола (потолок − пол),
+   в остальных — обычная EYE. Если высота ещё неизвестна — EYE. */
+function eyeHeight() {
+  if (mode === 'floor' && ceilingY !== null && floorLevel !== null) {
+    const h = ceilingY - floorLevel;
+    if (h > 0.6) return h * 0.6;
+  }
+  return EYE;
+}
+
+/* Стартовый вид: камера в центре помещения (центр габарита модели) и смотрит вниз под углом 30°.
+   Действует, пока игрок не сдвинулся; первое движение / C / R возвращают камеру в выбранный режим. */
+const INTRO_PITCH = THREE.MathUtils.degToRad(-30);
+function setupIntroView() {
+  if (!modelBox) return;
+  intro = { pos: modelBox.getCenter(new THREE.Vector3()) };
+  yaw = yawS = 0;
+  pitch = pitchS = INTRO_PITCH;
+}
+function leaveIntro() { intro = null; }
+
+/* Переключение «камера на полу / камера на потолке». */
+function setMode(m) {
+  if (m === 'ceiling' && ceilingY === null) return;
+  if (m === 'fly' && flyB === null) return;
+
+  mode = m;
+  vy = 0;
+
+  /* кнопки вверх/вниз — только в полёте; вышли из полёта — сбрасываем нажатия */
+  const isFly = m === 'fly';
+  $flyUp.classList.toggle('on', isFly);
+  $flyDn.classList.toggle('on', isFly);
+  $quadBtn.classList.toggle('on', isFly);   // кнопка схемы стиков — только в полёте
+  if (!isFly) { flyHold.up = false; flyHold.down = false; }
+
+  if (m === 'ceiling') {
+    /* ставим на крышу, не выходя за её границы, и смотрим вниз — на объект */
+    feet.x = Math.max(ceilB.minX, Math.min(ceilB.maxX, feet.x));
+    feet.z = Math.max(ceilB.minZ, Math.min(ceilB.maxZ, feet.z));
+    feet.y = ceilingY;
+    pitch = INTRO_PITCH;
+  } else if (m === 'fly') {
+    /* поднимаем над объектом и смотрим вниз */
+    feet.copy(flyStart);
+    pitch = -0.35;
+  } else {
+    feet.copy(spawn);
+  }
+
+    $modeBtn.innerHTML = 'Камера: <b>' + MODE_NAMES[mode] + '</b>';
+  refreshDot();
+  console.info('[walker] камера: ' + MODE_NAMES[mode]);
+}
+
+function cycleMode() {
+  leaveIntro();            // переключение режима — сразу выходим из стартового обзора
+  /* порядок: полёт → потолок → пол → полёт */
+  const next = mode === 'fly' ? 'ceiling' : (mode === 'ceiling' ? 'floor' : 'fly');
+  setMode(next);
+}
+
+/* ═══════════════════════════ сноски: клик по объекту ═══════════════════════════ */
+
+const calloutList = [];        // { pos: THREE.Vector3, el, num }
+let modelBox = null;           // габарит модели — чтобы узнавать стены/пол/потолок
+
+function prettyName(raw) {
+  return String(raw || '').trim()
+    .replace(/(\d+)\s*[xх×]\s*(\d+)/gi, '$1×$2')
+    .replace(/\bd\s*(\d+)/gi, 'Ø$1');
+}
+
+/* ── тип объекта по имени меша ──
+   Воздуховоды в модели называются mesh_61_213 (у копий из Blender бывает суффикс .001).
+   Сноска по такому объекту показывает тип, а не имя меша: «Воздуховод 250×150» или
+   «Воздуховод Ø100» — сечение считается по габариту самого меша.
+   Другие типы объектов добавляйте сюда же: 'имя_меша': 'duct'. */
+const OBJECT_TYPES = {
+  'mesh_61_213': 'duct',
+};
+const TYPE_LABEL = { duct: 'Воздуховод', grille: 'Решётка' };
+
+function normMeshName(s) {
+  return String(s || '').trim().toLowerCase();
+}
+
+/* Имя меша приходит из Blender/GLTFLoader с «хвостом»:
+   mesh_61_213.001 — копия объекта в Blender;
+   mesh_61_213001  — тот же .001 после того, как загрузчик убрал точку;
+   mesh_61_213_1   — совпадающие имена: загрузчик дописывает _1, _2, … всем, кроме первого.
+   Поэтому сверяем не имя целиком, а его корень: сам ключ + цифровой хвост. */
+function meshTypeByName(raw) {
+  const n = normMeshName(raw);
+  if (!n) return null;
+  for (const key in OBJECT_TYPES) {
+    if (n === key) return OBJECT_TYPES[key];
+    if (!n.startsWith(key)) continue;
+    const rest = n.slice(key.length);
+    if (/^(_\d+)+$/.test(rest)) return OBJECT_TYPES[key];   // mesh_61_213_1, _2, _1_2 …
+    if (/^\.\d+$/.test(rest))  return OBJECT_TYPES[key];   // mesh_61_213.001
+    if (/^\d{1,4}$/.test(rest)) return OBJECT_TYPES[key];   // mesh_61_213001 (.001 без точки)
+  }
+  /* ключ встречается внутри более длинного имени — тоже считаем своим */
+  for (const key in OBJECT_TYPES) {
+    if (n.includes(key)) return OBJECT_TYPES[key];
+  }
+  return null;
+}
+
+/* тип объекта: смотрим имя узла, имя его геометрии, имя материала и имена родителей */
+function objectType(o) {
+  for (let x = o; x; x = x.parent) {
+    let t = meshTypeByName(x.name);
+    if (t) return t;
+    if (x.geometry) {
+      t = meshTypeByName(x.geometry.name) ||
+          meshTypeByName(x.geometry.userData && x.geometry.userData.name);
+      if (t) return t;
+    }
+    const mats = Array.isArray(x.material) ? x.material : (x.material ? [x.material] : []);
+    for (const m of mats) {
+      t = meshTypeByName(m && m.name);
+      if (t) return t;
+    }
+  }
+  return null;
+}
+
+/* в консоль — как называется меш, если тип не распознан: пригодится, чтобы добавить его в OBJECT_TYPES */
+function logUnrecognized(obj) {
+  const chain = [];
+  for (let x = obj; x; x = x.parent) if (x && x.name) chain.push(x.name);
+  const gname = (obj && obj.geometry && obj.geometry.name) || '—';
+  console.info('[walker] меш не распознан как тип: ' + chain.join(' ← ') + ' | геометрия: ' + gname);
+}
+
+/* сечение воздуховода по габариту меша в его собственных осях (с учётом масштаба):
+   самый длинный размер — вдоль потока, два других — сечение.
+   Возвращает «250×150», «Ø100» или null, если геометрия на воздуховод не похожа. */
+const _dimSize = new THREE.Vector3(), _dimScale = new THREE.Vector3();
+function ductSection(o) {
+  const g = o.geometry;
+  if (!g) return null;
+  if (!g.boundingBox) g.computeBoundingBox();
+  g.boundingBox.getSize(_dimSize);
+  o.getWorldScale(_dimScale);
+  const d = [Math.abs(_dimSize.x * _dimScale.x), Math.abs(_dimSize.y * _dimScale.y), Math.abs(_dimSize.z * _dimScale.z)]
+    .sort((a, b) => a - b);
+  const [a, b, c] = d;
+  if (!(c > 0) || c < b * 1.3) return null;             // не вытянутый — не воздуховод
+  const A = Math.round(a * 1000), B = Math.round(b * 1000);
+  if (A < 40 || B > 1600) return null;                  // сечение не похоже на воздуховод
+  if (Math.abs(B - A) <= Math.max(3, B * 0.03)) return 'Ø' + Math.round((A + B) / 2);   // почти квадрат — круглый
+  return B + '×' + A;                                   // больший размер первым: 250×150
+}
+
+/* ── тип по форме ──
+   Имя меша в GLB не всегда совпадает с тем, что видно в Blender, поэтому воздуховод
+   определяем ещё и по геометрии. Короб воздуховода вытянутый: один размер (длина)
+   заметно больше двух других, а два других — сечение. Стены/пол/потолок не подходят
+   (два размера большие и почти равные), лист/панель — тоже (слишком плоские). */
+
+const _formSize = new THREE.Vector3(), _formScale = new THREE.Vector3();
+
+function meshWorldSize(o) {
+  if (!o || !o.geometry) return null;
+  const g = o.geometry;
+  if (!g.boundingBox) g.computeBoundingBox();
+  g.boundingBox.getSize(_formSize);
+  o.getWorldScale(_formScale);
+  return [Math.abs(_formSize.x * _formScale.x), Math.abs(_formSize.y * _formScale.y), Math.abs(_formSize.z * _formScale.z)];
+}
+
+/* размеры меша по возрастанию: [a, b, c], a ≤ b ≤ c */
+function meshSizeSorted(o) {
+  const sz = meshWorldSize(o);
+  return sz ? sz.slice().sort((x, y) => x - y) : null;
+}
+
+/* воздуховод: вытянутый короб. Пороги мягкие, чтобы ловить и крупные
+   прямоугольные воздуховоды (до 1200 мм по сечению), и короткие отрезки. */
+function ductShape(o) {
+  const s = meshSizeSorted(o);
+  if (!s) return null;
+  const [a, b, c] = s;
+  if (!(c > 0)) return null;
+  if (c < 0.35) return null;                // короче 35 см — не отрезок воздуховода
+  if (c < 1.4 * b) return null;             // не вытянут: коробка, а не труба
+  if (b > 1.2) return null;                 // сечение больше 1,2 м — не воздуховод
+  if (a < 0.01 || b / a > 8) return null;   // лист/панель, а не короб
+  return { a, b, c };
+}
+
+/* решётка: плоская пластина (тонкая, а два других размера соразмерны),
+   размером примерно от 8 см и до ~1,3 м — ставят на потолке или в стене. */
+function grilleShape(o) {
+  const s = meshSizeSorted(o);
+  if (!s) return null;
+  const [a, b, c] = s;
+  if (!(c > 0)) return null;
+  if (a > 0.12) return null;                // толще 12 см — не пластина
+  if (a > 0.3 * b) return null;             // не плоская (кубик, брусок)
+  if (b < 0.08) return null;                // слишком узкая полоска
+  if (c > 1.3) return null;                 // крупная плита/окно — не решётка
+  if (c > 3 * b) return null;               // вытянутая полоса — не решётка
+  if (b * c < 0.02 || b * c > 1.2) return null;   // площадь
+  return { a, b, c };
+}
+
+/* тип объекта «по форме»: 'duct' | 'grille' | null */
+function shapeKind(o) {
+  if (ductShape(o)) return 'duct';
+  if (grilleShape(o)) return 'grille';
+  return null;
+}
+
+/* размер лицевой стороны решётки: «600×300» */
+function grilleSize(o) {
+  const s = grilleShape(o);
+  if (!s) return null;
+  return Math.round(s.c * 1000) + '×' + Math.round(s.b * 1000);
+}
+
+/* подпись сноски: тип объекта (по имени или по форме), иначе имя объекта модели,
+   если оно осмысленное, иначе «Объект N» */
+function calloutText(obj, n) {
+  let type = objectType(obj);
+  const raw = String((obj && obj.name) || '').trim();
+  const junk = /^(mesh|object|node|primitive|cube|plane|box|sphere|cylinder|group|scene|geometry|buffer|empty|line|circle|grid)(?=$|[\s_.\d-])/i;
+  const hasName = raw && !junk.test(raw) && /[A-Za-zА-Яа-яЁё]/.test(raw);
+
+  /* имя осмысленное — верим имени (радиатор, шкаф и т. п. не должны стать воздуховодом) */
+  if (!type && !hasName) type = shapeKind(obj);
+  if (type) {
+    const sec = type === 'duct' ? ductSection(obj) : (type === 'grille' ? grilleSize(obj) : null);
+    return TYPE_LABEL[type] + (sec ? ' ' + sec : '');
+  }
+  if (hasName) return prettyName(raw);
+  logUnrecognized(obj);
+  return 'Объект ' + n;
+}
+
+function renumberCallouts() {
+  calloutList.forEach((c, i) => { c.num.textContent = String(i + 1); });
+}
+
+function addCallout(pos, text) {
+  const el = document.createElement('div');
+  el.className = 'callout';
+  const num = document.createElement('b');
+  const sp = document.createElement('span');
+  sp.textContent = text;
+  el.append(num, sp);
+  el.style.display = 'none';
+  $callouts.appendChild(el);
+  const c = { pos: pos.clone(), el, num, sp, text };
+  /* клик по номеру — убрать сноску; клик по подписи — ввести свой текст */
+  num.addEventListener('click', (e) => { e.stopPropagation(); removeCallout(c); });
+  sp.addEventListener('click', (e) => { e.stopPropagation(); editCalloutText(c); });
+  calloutList.push(c);
+  renumberCallouts();
+  saveCallouts();
+  console.info(`[walker] сноска ${calloutList.length}: «${text}» в (${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}, ${pos.z.toFixed(2)})`);
+  return c;
+}
+
+/* своя подпись для сноски: окно ввода, Enter — применить, пусто — оставить как было */
+function editCalloutText(c) {
+  const v = window.prompt('Подпись сноски:', c.text || '');
+  if (v === null) return;                    // отмена
+  const t = v.trim();
+  if (!t) return;
+  c.text = t;
+  c.sp.textContent = t;
+  saveCallouts();
+  console.info('[walker] подпись сноски изменена: «' + t + '»');
+}
+
+/* сноски сохраняются в браузере (localStorage) и восстанавливаются при следующем открытии */
+const CALLOUT_KEY = 'walker_callouts_v1';
+
+function saveCallouts() {
+  try {
+    localStorage.setItem(CALLOUT_KEY, JSON.stringify(
+      calloutList.map(c => ({ x: +c.pos.x.toFixed(3), y: +c.pos.y.toFixed(3), z: +c.pos.z.toFixed(3), t: c.text || '' }))
+    ));
+  } catch (e) { /* приватный режим — просто не сохраняем */ }
+}
+
+function loadSavedCallouts() {
+  let arr = [];
+  try { arr = JSON.parse(localStorage.getItem(CALLOUT_KEY) || '[]'); } catch (e) { arr = []; }
+  if (!Array.isArray(arr)) return;
+  for (const it of arr) {
+    if (!it || typeof it.t !== 'string') continue;
+    addCallout(new THREE.Vector3(+it.x || 0, +it.y || 0, +it.z || 0), it.t);
+  }
+  if (arr.length) console.info('[walker] восстановлены сохранённые сноски: ' + calloutList.length);
+}
+
+function removeCallout(c) {
+  const i = calloutList.indexOf(c);
+  if (i < 0) return;
+  calloutList.splice(i, 1);
+  c.el.remove();
+  renumberCallouts();
+  saveCallouts();
+  console.info('[walker] сноска убрана, осталось: ' + calloutList.length);
+}
+
+function removeLastCallout() {
+  const c = calloutList[calloutList.length - 1];
+  if (c) removeCallout(c);
+}
+
+function clearCallouts() {
+  for (const c of calloutList) c.el.remove();
+  calloutList.length = 0;
+  saveCallouts();
+  console.info('[walker] сноски убраны все');
+}
+
+/* ── авто-сноски: при загрузке сами ставим сноски на воздуховоды ── */
+
+const AUTO_CALLOUTS = false;  // false — сноски ставит сам пользователь (кликом); true — авто-расстановка на воздуховоды/решётки
+const AUTO_MAX = 80;          // больше сносок не ставить
+const AUTO_MIN_Y = 0.5;       // доля высоты модели: воздуховоды — в верхней половине
+
+function buildDuctCallouts(root) {
+  if (!AUTO_CALLOUTS || !modelBox) return;
+  root.updateMatrixWorld(true);
+  const h = modelBox.max.y - modelBox.min.y;
+  const minY = modelBox.min.y + h * AUTO_MIN_Y;
+  const found = [];
+  root.traverse((o) => {
+    if (!o.isMesh || o.visible === false) return;
+    if (/^col_/i.test(o.name || '')) return;
+    const kind = shapeKind(o);
+    if (!kind) return;
+    const box = new THREE.Box3().setFromObject(o);
+    if (box.isEmpty()) return;
+    const pos = box.getCenter(new THREE.Vector3());
+    if (pos.y < minY) return;                 // внизу — вряд ли воздуховод (радиатор, труба)
+    const s = meshSizeSorted(o);
+    found.push({ o, pos, len: kind === 'duct' ? s[2] : Math.max(s[1], s[2]), kind });
+  });
+
+  found.sort((x, y) => y.len - x.len);        // сначала длинные
+  let nDuct = 0, nGrille = 0;
+  for (const f of found) {
+    if (calloutList.length >= AUTO_MAX) break;
+    /* рядом уже есть сноска — не дублируем (соседние отрезки одного воздуховода) */
+    const minDist = Math.max(0.35, 0.4 * f.len);
+    if (calloutList.some(c => c.pos.distanceTo(f.pos) < minDist)) continue;
+    addCallout(f.pos, calloutText(f.o, calloutList.length + 1));
+    if (f.kind === 'duct') nDuct++; else nGrille++;
+  }
+  console.info(`[walker] авто-сноски: ${nDuct} на воздуховодах, ${nGrille} на решётках ` +
+               `(мешей-кандидатов: ${found.length})`);
+}
+
+/* диагностика: набрать в консоли walkerDump() — таблица мешей с размерами
+   и тем, как они распознаны. Пригодится, если снова что-то не подписано. */
+window.walkerDump = function (limit = 120) {
+  const rows = [];
+  if (!scene) return rows;
+  scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const s = meshSizeSorted(o);
+    if (!s) return;
+    const box = new THREE.Box3().setFromObject(o);
+    if (box.isEmpty()) return;
+    const c = box.getCenter(new THREE.Vector3());
+    rows.push({
+      name: (o.name || '') + (o.parent && o.parent.name ? ' ← ' + o.parent.name : ''),
+      kind: shapeKind(o) || (objectType(o) || ''),
+      a_mm: Math.round(s[0] * 1000), b_mm: Math.round(s[1] * 1000), c_mm: Math.round(s[2] * 1000),
+      x: +c.x.toFixed(2), y: +c.y.toFixed(2), z: +c.z.toFixed(2),
+    });
+  });
+  rows.sort((p, q) => q.c_mm - p.c_mm);
+  console.table(rows.slice(0, limit));
+  return rows;
+};
+
+/* ── выбор объекта под курсором ── */
+
+const pickRay = new THREE.Raycaster();
+const _pickNdc = new THREE.Vector2();
+const _envCache = new WeakMap();
+
+/* «оболочка» — пол/потолок/стены: крупная плита, занимающая почти весь габарит
+   модели в двух направлениях и тонкая в третьем. В рентгене (стены полупрозрачные)
+   такие поверхности «протыкаем», чтобы сноска ставилась на объект за ними. */
+function isEnvelope(o) {
+  if (!modelBox) return false;
+  let b = _envCache.get(o);
+  if (!b) { b = new THREE.Box3().setFromObject(o); _envCache.set(o, b); }
+  const ms = modelBox.getSize(new THREE.Vector3());
+  const s  = b.getSize(new THREE.Vector3());
+  const spans = (s.x >= 0.8 * ms.x) + (s.y >= 0.8 * ms.y) + (s.z >= 0.8 * ms.z);
+  if (spans < 2) return false;
+  return Math.min(s.x / ms.x, s.y / ms.y, s.z / ms.z) < 0.15;
+}
+
+/* объект под точкой экрана; без координат — по центру (прицел в pointer lock) */
+function pickObjectAt(clientX, clientY) {
+  if (clientX === undefined) _pickNdc.set(0, 0);
+  else _pickNdc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  camera.updateMatrixWorld();
+  pickRay.setFromCamera(_pickNdc, camera);
+  const hits = pickRay.intersectObjects(colliders, false);
+  if (!hits.length) return null;
+  if (wallsTransparent) {
+    const inner = hits.find(h => !isEnvelope(h.object));
+    if (inner) return inner;
+  }
+  return hits[0];
+}
+
+function addCalloutAt(clientX, clientY) {
+  if (!ready || vrMode) return false;
+  const hit = pickObjectAt(clientX, clientY);
+  if (!hit) return false;
+  addCallout(hit.point, calloutText(hit.object, calloutList.length + 1));
+  return true;
+}
+
+/* ── отрисовка сносок поверх сцены ── */
+
+const _co = new THREE.Vector3();
+const _cp = new THREE.Vector3();
+const _cf = new THREE.Vector3();
+
+function updateCallouts() {
+  if (vrMode || !calloutList.length) return;
+  const w = innerWidth, h = innerHeight;
+  camera.getWorldPosition(_cp);
+  camera.getWorldDirection(_cf);
+  for (const c of calloutList) {
+    const el = c.el;
+    _co.copy(c.pos).sub(_cp);
+    const dist = _co.length();
+    if (dist < 0.05 || _co.dot(_cf) <= 0) { el.style.display = 'none'; continue; }   // за спиной
+    _co.copy(c.pos).project(camera);
+    if (_co.z < -1 || _co.z > 1) { el.style.display = 'none'; continue; }
+    const x = (_co.x * 0.5 + 0.5) * w;
+    const y = (-_co.y * 0.5 + 0.5) * h;
+    if (x < -140 || x > w + 140 || y < -40 || y > h + 40) { el.style.display = 'none'; continue; }
+    el.style.display = '';
+    el.style.left = x.toFixed(1) + 'px';
+    el.style.top  = y.toFixed(1) + 'px';
+    el.style.opacity = dist > 30 ? '0.55' : (dist < 1.2 ? '0.4' : '1');
+  }
+}
+
+/* ближайшая к точке экрана сноска (для удаления правой кнопкой) */
+function calloutNear(clientX, clientY, radius) {
+  camera.getWorldPosition(_cp);
+  camera.getWorldDirection(_cf);
+  let best = null, bestD = radius;
+  for (const c of calloutList) {
+    _co.copy(c.pos).sub(_cp);
+    if (_co.dot(_cf) <= 0) continue;
+    _co.copy(c.pos).project(camera);
+    if (_co.z < -1 || _co.z > 1) continue;
+    const x = (_co.x * 0.5 + 0.5) * innerWidth;
+    const y = (-_co.y * 0.5 + 0.5) * innerHeight;
+    const d = Math.hypot(x - clientX, y - clientY);
+    if (d < bestD) { bestD = d; best = c; }
+  }
+  return best;
+}
+
+/* ═══════════════════════════ загрузка модели ═══════════════════════════ */
+
+/* ── прогресс загрузки: сжат ли room.glb? ──
+   GitHub Pages и большинство хостингов отдают файлы с gzip/brotli. Тогда
+   браузер сообщает ev.loaded в распакованных байтах, а ev.total — сжатый
+   размер из Content-Length. GLB жмётся примерно в 6 раз, поэтому вместо
+   «60%» получалось «600%». Спрашиваем у сервера (HEAD), сжат ли ответ:
+   false — показываем процент, true — мегабайты, null — ещё не знаем. */
+let modelPacked = null;
+fetch(MODEL, { method: 'HEAD' })
+  .then((r) => { modelPacked = !!r.headers.get('content-encoding'); })
+  .catch(() => { modelPacked = false; });
+
+loader.load(MODEL, (gltf) => {
+  const root = gltf.scene;
+
+  /* --- авто-масштаб: CAD часто приходит в миллиметрах --- */
+  if (AUTO_FIX_SCALE) {
+    const b0 = new THREE.Box3().setFromObject(root);
+    const s0 = b0.getSize(new THREE.Vector3());
+    const biggest = Math.max(s0.x, s0.y, s0.z);
+    if (biggest > 200) {
+      root.scale.multiplyScalar(0.001);
+      root.updateMatrixWorld(true);
+      console.info(`[walker] модель была ${biggest.toFixed(0)} ед. — уменьшил в 1000 раз`);
+    } else if (biggest < 0.2 && biggest > 0) {
+      root.scale.multiplyScalar(1000);
+      root.updateMatrixWorld(true);
+      console.info('[walker] модель была слишком мелкой — увеличил в 1000 раз');
+    }
+  }
+
+  const meshes = [];
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = o.receiveShadow = true;
+    o.geometry.computeBoundingSphere();
+
+    /* DoubleSide: луч видит обе стороны грани, стены не пропадают изнутри.
+       Это лечит и «невидимые стены», и провал сквозь пол. */
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      if (!m) continue;
+      m.side = THREE.DoubleSide;
+
+      /* модели из Компаса приходят с почти чёрными цветами — подтягиваем */
+      if (m.color) {
+        const c = m.color;
+        const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        if (lum < 0.25) {
+          const k = Math.min(0.25 / Math.max(lum, 0.02), 6);
+          c.multiplyScalar(k);
+          darkened++;
+        }
+      }
+    }
+
+    meshes.push(o);
+  });
+
+  /* ── двери: тонкая высокая панель (толщина < 0.7 м, ширина < 1.6 м) ──
+     Стены в модели крупные и толстые, поэтому сюда не попадают. */
+  const doorMeshes = [];
+  for (const o of meshes) {
+    const mb = new THREE.Box3().setFromObject(o);
+    const ms = mb.getSize(new THREE.Vector3());
+    const thin   = Math.min(ms.x, ms.z) < 0.7;
+    const narrow = Math.max(ms.x, ms.z) < 1.6;
+    if (ms.y > 1.6 && thin && narrow) doorMeshes.push(o);
+  }
+
+  /* материалы клонируем — они могут быть общими у нескольких мешей */
+  for (const o of meshes) {
+    o.material = Array.isArray(o.material)
+      ? o.material.map(m => (m ? m.clone() : m))
+      : (o.material ? o.material.clone() : o.material);
+  }
+
+  wallMeshes   = meshes;        // «стеклянными» делаем всю модель — стены точно попадут
+  doorMeshesRef = doorMeshes;   // эти меши ещё и не мешают ходить
+  applyOpacity(0.22);
+  console.info(`[walker] мешей модели: ${meshes.length}, дверей (проходимых): ${doorMeshes.length}`);
+
+  /* col_* прячем и НЕ используем: это грубые коробки по габариту объекта,
+     из-за них пола нет, а дверные проёмы зашиты наглухо. Считаем столкновения
+     по настоящей геометрии — точнее и пол никуда не денется. */
+  const colMeshes = meshes.filter(m => m.name.startsWith('col_'));
+  colMeshes.forEach(m => { m.visible = false; });
+
+  colliders = meshes.filter(m => !m.name.startsWith('col_') && !doorMeshesRef.includes(m));
+  if (!colliders.length) colliders = meshes;
+  floorMeshes = colliders;
+
+  scene.add(root);
+  root.updateMatrixWorld(true);
+
+  /* --- пол и точка старта --- */
+  {
+    const wb = new THREE.Box3().setFromObject(root);
+    modelBox = wb.clone();
+    const wc = wb.getCenter(new THREE.Vector3());
+
+    /* верх модели — «потолок», по нему можно ходить */
+    ceilingY = wb.max.y;
+    ceilB = { minX: wb.min.x + 0.08, maxX: wb.max.x - 0.08,
+              minZ: wb.min.z + 0.08, maxZ: wb.max.z - 0.08 };
+
+    /* полёт: над объектом, с запасом в стороны и вверх */
+    flyB = { minX: wb.min.x - 3, maxX: wb.max.x + 3,
+             minZ: wb.min.z - 3, maxZ: wb.max.z + 3,
+             minY: wb.min.y + 0.2, maxY: wb.max.y + 15 };
+    flyStart = new THREE.Vector3(wc.x, wb.min.y + 5, wc.z);
+
+    /* пол и старт — лучами вниз по сетке, а не по низу/центру габарита */
+    const spot = SPAWN_MANUAL
+      ? { x: SPAWN_MANUAL.x, y: SPAWN_MANUAL.y, z: SPAWN_MANUAL.z, free: 0 }
+      : findFloorAndSpawn(wb);
+
+    if (spot) {
+      floorLevel = spot.y;
+      floorBase  = spot.y;
+      floorFound = true;
+      feet.set(spot.x, spot.y + 0.02, spot.z);
+      spawn.copy(feet);
+      darkenModelFloor(spot.y, wb);   // пол модели — тёмный
+      console.info(`[walker] пол на Y=${spot.y.toFixed(2)}, старт (${spot.x.toFixed(2)}, ${spot.z.toFixed(2)}),`
+                 + ` до стены ${spot.free.toFixed(1)} м`);
+    } else {
+      /* пола в модели нет — строим свой на низу габарита */
+      makeFloorPlane(wb);
+      floorLevel = wb.min.y;
+      floorBase  = wb.min.y;
+      feet.set(wc.x, floorLevel + 0.02, wc.z);
+      spawn.copy(feet);
+      console.warn('[walker] пол не найден — построен автоматический, старт из центра габарита');
+      $warn.classList.add('show');
+      $warn.textContent = 'В модели не было пола — построен автоматический пол. Если он виден неправильно, сообщите.';
+      setTimeout(() => $warn.classList.remove('show'), 6000);
+    }
+  }
+
+  /* старт — в режиме «потолок» (камера на крыше объекта); C переключает: потолок → пол → полёт */
+  flyStart.y = floorLevel + 5;
+  setMode('fly');
+  pitch = pitchS = -Math.PI / 2 + 0.12;
+  intro = null;
+
+  /* сноски — только свои: восстанавливаем те, что пользователь поставил в прошлый раз */
+  loadSavedCallouts();
+
+  ready = true;
+  $load.classList.add('hidden');
+  $hint.classList.remove('hidden');
+  hideHintSoon();                         // подсказка на старте убирается сама через 3 секунды
+  $modeBtn.classList.add('on');
+  $wallsBtn.classList.add('on');
+  if (fsSupported) $fsBtn.classList.add('on');
+  if (isTouch) $gyroBtn.classList.add('on');
+  if (isTouch) $vrBtn.classList.add('on');
+
+  const b = new THREE.Box3().setFromObject(root);
+  const s = b.getSize(new THREE.Vector3());
+  console.info(
+    `[walker] мешей: ${meshes.length}, коллайдеров: ${colliders.length}` +
+    ` (вся геометрия; скрыто col_*-коробок: ${colMeshes.length}; ` +
+    `осветлено материалов: ${darkened})` +
+    `, габариты ${s.x.toFixed(1)}×${s.y.toFixed(1)}×${s.z.toFixed(1)} м`
+  );
+},
+(ev) => {
+  const mb = ev.loaded < 1048576 ? Math.max(1, Math.round(ev.loaded / 1024)) + ' КБ' : (ev.loaded / 1048576).toFixed(1) + ' МБ';
+  /* Процент честный только если ответ не сжат и total не врёт: при gzip
+     loaded — распакованные байты, total — сжатый размер, и выходит «600%». */
+  const honest = modelPacked === false && ev.lengthComputable && ev.total > 0 && ev.loaded <= ev.total;
+  if (honest) {
+    const p = Math.min(100, Math.round(ev.loaded / ev.total * 100));
+    $fill.style.width = p + '%';
+    $pct.textContent  = p + '%';
+  } else {
+    $load.classList.add('indet');   // полоса «бежит», показываем мегабайты
+    $pct.textContent = mb;
+  }
+},
+(err) => {
+  $load.classList.add('hidden');
+  $err.classList.add('show');
+  document.getElementById('errMsg').textContent = String(err?.message || err);
+  console.error(err);
+});
+
+/* ═══════════════════════════ управление: обзор ═══════════════════════════ */
+
+const canvas = renderer.domElement;
+let dragging = false, lastX = 0, lastY = 0;
+
+function look(dx, dy, sens) {
+  /* крупные скачки мыши (pointer lock иногда даёт их) режем, чтобы не дёргалось */
+  dx = Math.max(-400, Math.min(400, dx));
+  dy = Math.max(-400, Math.min(400, dy));
+  yaw   -= dx * sens;
+  pitch -= dy * sens;
+  pitch  = Math.max(-1.45, Math.min(1.45, pitch));
+  /* убираем накопление угла, чтобы не терялась точность на длинной сессии */
+  if (yaw > Math.PI)  yaw -= Math.PI * 2;
+  if (yaw < -Math.PI) yaw += Math.PI * 2;
+}
+
+function lockMouse() {
+  if (isTouch) return;
+  try {
+    const p = canvas.requestPointerLock({ unadjustedMovement: true });
+    if (p && p.catch) p.catch(() => canvas.requestPointerLock());
+  } catch (e) { canvas.requestPointerLock(); }
+}
+
+/* подсказка на старте (карточка с клавишами) исчезает сама через 3 секунды */
+const HINT_MS = 3000;
+let hintTimer = 0;
+function hideHintSoon(ms = HINT_MS) {
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => $hint.classList.add('hidden'), ms);
+}
+function hideHintNow() {
+  clearTimeout(hintTimer);
+  $hint.classList.add('hidden');
+}
+
+document.getElementById('start').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!isTouch) lockMouse();
+  else hideHintNow();
+});
+$hint.addEventListener('click', () => {
+  if (!isTouch) lockMouse();
+  else hideHintNow();
+});
+$modeBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  cycleMode();
+});
+
+document.addEventListener('pointerlockchange', () => {
+  const locked = document.pointerLockElement === canvas;
+  $hint.classList.toggle('hidden', locked);
+  if (locked) clearTimeout(hintTimer);   // мышь захвачена — подсказка не нужна
+  else hideHintSoon();                   // вышли из захвата (Esc) — снова прячем через 3 с
+  dotLocked = locked;
+  refreshDot();
+});
+
+let mdx = 0, mdy = 0;
+document.addEventListener('mousemove', (e) => {
+  if (document.pointerLockElement !== canvas) return;
+  mdx += e.movementX;
+  mdy += e.movementY;
+});
+
+let dragMoved = 0;
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch' || document.pointerLockElement === canvas) return;
+  dragging = true; lastX = e.clientX; lastY = e.clientY; dragMoved = 0;
+});
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', (e) => {
+  if (!dragging || e.pointerType === 'touch') return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  dragMoved += Math.abs(dx) + Math.abs(dy);
+  look(dx, dy, SENS_MOUSE);
+  lastX = e.clientX; lastY = e.clientY;
+});
+
+/* клик по объекту — поставить сноску; в pointer lock — по центру (прицел) */
+canvas.addEventListener('click', (e) => {
+  if (!ready || vrMode) return;
+  return;
+  /* выбор объектов отключён */
+});
+
+/* правая кнопка по сноске — убрать её */
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (!ready || vrMode || !calloutList.length) return;
+  const locked = document.pointerLockElement === canvas;
+  const c = calloutNear(locked ? innerWidth / 2 : e.clientX, locked ? innerHeight / 2 : e.clientY, locked ? 60 : 28);
+  if (c) removeCallout(c);
+});
+
+/* ═══════════════════════════ управление: касания ═══════════════════════════ */
+
+const lookT  = { id:null, x:0, y:0 };
+
+/* тап (короткое касание без сдвига) — поставить сноску на объект */
+const tap = { id:null, x:0, y:0, moved:0, t:0 };
+
+function tapStart(e) {
+  for (const t of e.changedTouches) {
+    if (tap.id === null) { tap.id = t.identifier; tap.x = t.clientX; tap.y = t.clientY; tap.moved = 0; tap.t = performance.now(); }
+  }
+}
+function tapMove(e) {
+  for (const t of e.changedTouches) {
+    if (t.identifier !== tap.id) continue;
+    tap.moved += Math.abs(t.clientX - tap.x) + Math.abs(t.clientY - tap.y);
+    tap.x = t.clientX; tap.y = t.clientY;
+  }
+}
+function tapEnd(e) {
+  for (const t of e.changedTouches) {
+    if (t.identifier !== tap.id) continue;
+    const wasTap = tap.moved < 12 && performance.now() - tap.t < 600;
+    tap.id = null;
+    /* выбор объектов отключён */
+  }
+}
+
+canvas.addEventListener('touchstart', (e) => {
+  if (vrMode) {
+    /* в VR идём, пока палец держится на экране */
+    vrWalking = true;                 // идём, пока палец на экране; никаких надписей
+    e.preventDefault();
+    return;
+  }
+  tapStart(e);
+  if (gyroMode) { e.preventDefault(); return; }
+  for (const t of e.changedTouches) {
+    if (lookT.id === null) { lookT.id = t.identifier; lookT.x = t.clientX; lookT.y = t.clientY; }
+  }
+  e.preventDefault();
+}, { passive:false });
+
+canvas.addEventListener('touchmove', (e) => {
+  if (vrMode) { e.preventDefault(); return; }
+  tapMove(e);
+  if (gyroMode) { e.preventDefault(); return; }
+  for (const t of e.changedTouches) {
+    if (t.identifier === lookT.id) {
+      look(t.clientX - lookT.x, t.clientY - lookT.y, SENS_TOUCH);
+      lookT.x = t.clientX; lookT.y = t.clientY;
+    }
+  }
+  e.preventDefault();
+}, { passive:false });
+
+function endTouch(e) {
+  if (vrMode) {
+    /* все пальцы подняты — остановились */
+    if (e.touches.length === 0 && vrWalking) {
+      vrWalking = false;              // остановились — молча
+      console.info('[walker] VR: стоп');
+    }
+    return;
+  }
+  tapEnd(e);
+  for (const t of e.changedTouches) {
+    if (t.identifier === lookT.id) lookT.id = null;
+  }
+}
+canvas.addEventListener('touchend', endTouch);
+canvas.addEventListener('touchcancel', endTouch);
+
+/* ── джойстики: слева — движение, справа — поворот (видны всегда) ── */
+const stickMove = { el: document.getElementById('pad'),     knob: null, id:null, x:0, y:0 };
+const stickLook = { el: document.getElementById('lookpad'), knob: null, id:null, x:0, y:0 };
+stickMove.knob = stickMove.el.querySelector('.knob');
+stickLook.knob = stickLook.el.querySelector('.knob');
+
+function stickSetup(s) {
+  const apply = (e) => {
+    const r = s.el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    let dx = e.clientX - cx, dy = e.clientY - cy;
+    const len = Math.hypot(dx, dy), max = r.width / 2;
+    if (len > max) { dx = dx / len * max; dy = dy / len * max; }
+    s.x = dx / max; s.y = dy / max;
+    s.knob.style.transform = `translate(${dx}px,${dy}px)`;
+  };
+  s.el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    s.id = e.pointerId;
+    s.el.setPointerCapture?.(e.pointerId);
+    apply(e);
+  });
+  s.el.addEventListener('pointermove', (e) => {
+    if (s.id !== e.pointerId) return;
+    e.preventDefault();
+    apply(e);
+  });
+  const end = (e) => {
+    if (s.id !== e.pointerId) return;
+    s.id = null; s.x = 0; s.y = 0;
+    s.knob.style.transform = 'translate(0,0)';
+  };
+  s.el.addEventListener('pointerup', end);
+  s.el.addEventListener('pointercancel', end);
+  s.el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+stickSetup(stickMove);
+stickSetup(stickLook);
+
+/* ── кнопки «вверх»/«вниз» в режиме полёта ──
+   Держим палец на кнопке — летим по вертикали (как Space / Q на клавиатуре);
+   отпустили — остановились. pointer capture держит нажатие, даже если палец
+   съехал с кружка. */
+const flyHold = { up: false, down: false };
+function flyBtnSetup(btn, key) {
+  const set = (on) => { flyHold[key] = on; btn.classList.toggle('act', on); };
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    btn.setPointerCapture?.(e.pointerId);
+    set(true);
+  });
+  const end = () => set(false);
+  btn.addEventListener('pointerup', end);
+  btn.addEventListener('pointercancel', end);
+  btn.addEventListener('lostpointercapture', end);
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+flyBtnSetup($flyUp, 'up');
+flyBtnSetup($flyDn, 'down');
+
+/* ═══════════════════════════ VR для телефона (картонный шлем) ═══════════════════════════ */
+
+const _vrEuler = new THREE.Euler();
+const _vrQ1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const _vrQ0 = new THREE.Quaternion();
+const _vrZ  = new THREE.Vector3(0, 0, 1);
+const _vrY  = new THREE.Vector3(0, 1, 0);
+const _vrHead  = new THREE.Quaternion();   // куда смотрит голова (мир)
+const _vrGyro  = new THREE.Quaternion();
+const _vrFwd   = new THREE.Vector3();
+const _vrRight = new THREE.Vector3();
+const vrDev = { alpha: 0, beta: 0, gamma: 0, screen: 0, got: false };
+
+function onDeviceOrientation(e) {
+  if (e.alpha === null || e.beta === null || e.gamma === null) return;
+  vrDev.alpha = THREE.MathUtils.degToRad(e.alpha);
+  vrDev.beta  = THREE.MathUtils.degToRad(e.beta);
+  vrDev.gamma = THREE.MathUtils.degToRad(e.gamma);
+  const ang = (screen.orientation && screen.orientation.angle) ||
+              (typeof window.orientation === 'number' ? window.orientation : 0);
+  vrDev.screen = THREE.MathUtils.degToRad(ang);
+  vrDev.got = true;
+}
+
+function gyroQuat(out) {
+  _vrEuler.set(vrDev.beta, vrDev.alpha, -vrDev.gamma, 'YXZ');
+  out.setFromEuler(_vrEuler);
+  out.multiply(_vrQ1);
+  out.multiply(_vrQ0.setFromAxisAngle(_vrZ, -vrDev.screen));
+  return out;
+}
+
+let vrMsgTimer = 0;
+let vrHintShown = false;   // подсказка «Держите палец…» — один раз, при первом входе в VR
+function vrMsg(text, ms = 2200) {
+  const spans = $vrMsg.querySelectorAll('span');
+  spans.forEach(s => s.textContent = text);
+  spans.forEach(s => s.classList.add('show'));
+  clearTimeout(vrMsgTimer);
+  if (ms > 0) vrMsgTimer = setTimeout(() => spans.forEach(s => s.classList.remove('show')), ms);
+}
+
+async function enterVR() {
+  if (!ready || vrMode) return;
+  if (gyroMode) exitGyro();
+
+  /* полный экран и поворот — пока есть жест пользователя */
+  try {
+    const p = document.documentElement.requestFullscreen?.();
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) {}
+  try {
+    const p = screen.orientation?.lock?.('landscape');
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) {}
+
+  /* гироскоп (на iOS спрашивает разрешение) */
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' &&
+        typeof DeviceOrientationEvent.requestPermission === 'function') {
+      await DeviceOrientationEvent.requestPermission();
+    }
+  } catch (e) {}
+
+  addEventListener('deviceorientation', onDeviceOrientation);
+
+  leaveIntro();
+  vrMode = true;
+  vrWalking = false;
+  vrCalibrated = false;
+  vrDev.got = false;
+
+  /* пока гироскоп не пришёл — смотрим туда же, куда смотрели */
+  _vrHead.setFromEuler(new THREE.Euler(pitchS, yawS, 0, 'YXZ'));
+
+  document.body.classList.add('vr');
+  $hint.classList.add('hidden');
+  $vrBtn.classList.remove('on');
+  stickMove.id = null; stickMove.x = 0; stickMove.y = 0; stickMove.knob.style.transform = 'translate(0,0)';
+  stickLook.id = null; stickLook.x = 0; stickLook.y = 0; stickLook.knob.style.transform = 'translate(0,0)';
+  lookT.id = null;
+
+  if (!vrHintShown) {              // один раз при старте, при следующих входах в VR — без подсказки
+    vrHintShown = true;
+    vrMsg('Держите палец на экране — идти. Отпустили — стоп.', 3000);
+  }
+  console.info('[walker] VR включён');
+}
+
+function exitVR() {
+  if (!vrMode) return;
+  vrMode = false;
+  vrWalking = false;
+  document.body.classList.remove('vr');
+  if (isTouch) $vrBtn.classList.add('on');
+  removeEventListener('deviceorientation', onDeviceOrientation);
+  try { if (document.fullscreenElement) document.exitFullscreen?.(); } catch (e) {}
+  try { screen.orientation?.unlock?.(); } catch (e) {}
+  $vrMsg.querySelectorAll('span').forEach(s => s.classList.remove('show'));
+  console.info('[walker] VR выключен');
+}
+
+/* ── ИЗОГНУТЫЕ КРАЯ ЭКРАНОВ В VR ──
+   Каждый глаз рисуется в свою текстуру ровно так же, как рисовался бы на экран
+   (тот же тонмаппинг и sRGB-кодирование), а затем обе текстуры выводятся на
+   экран через «линзовый» шейдер: изображение слегка выгибается к краям, а сам
+   край каждого глаза плавно закругляется — как в картонном шлеме. */
+const VR_CURVE = 0.35;   // сила изгиба краёв: 0 — прямые, 0.5 — сильно изогнутые
+
+const vrPostScene = new THREE.Scene();
+const vrPostCam   = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const vrPostMat = new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false, toneMapped: false,
+  uniforms: {
+    tL:  { value: null },
+    tR:  { value: null },
+    uK:  { value: VR_CURVE },
+    uAA: { value: 0.005 },   // ширина сглаживания кромки (доля полуширины глаза)
+  },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D tL;
+    uniform sampler2D tR;
+    uniform float uK;
+    uniform float uAA;
+    varying vec2 vUv;
+    /* линейный цвет -> sRGB: в таргете копится цвет после тонмаппинга,
+       а экран ждёт обычные sRGB-значения */
+    vec3 lin2srgb(vec3 c) {
+      c = clamp(c, 0.0, 1.0);
+      vec3 lo = c * 12.92;
+      vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+      return mix(lo, hi, step(vec3(0.0031308), c));
+    }
+    void main() {
+      bool left = vUv.x < 0.5;
+      vec2 u = vec2(fract(vUv.x * 2.0), vUv.y);       // 0..1 внутри своего глаза
+      vec2 c = u * 2.0 - 1.0;                         // -1..1
+      float r2 = dot(c, c) * 0.5;                     // 0 в центре, 1 в углу
+      vec2 src = c * (1.0 + uK * r2);                 // бочкообразный изгиб к краям
+      float edge = 1.0 - max(abs(src.x), abs(src.y)); // < 0 — уже за краем
+      float mask = smoothstep(-uAA, uAA, edge);       // мягкая дуга на кромке
+      vec2 uv = clamp(src * 0.5 + 0.5, 0.0, 1.0);
+      vec3 col = left ? texture2D(tL, uv).rgb : texture2D(tR, uv).rgb;
+      gl_FragColor = vec4(lin2srgb(col) * mask, 1.0); // снаружи — чёрное поле
+    }`
+});
+{
+  const vrPostQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), vrPostMat);
+  vrPostQuad.frustumCulled = false;
+  vrPostScene.add(vrPostQuad);
+}
+
+let vrRT = null;                 // рендер-таргеты глаз { l, r }
+const _vrDbSize = new THREE.Vector2();
+
+function vrEnsureTargets(w, h) {
+  const hw = Math.floor(w / 2), hr = w - hw;
+  if (vrRT && vrRT.l.width === hw && vrRT.l.height === h) return;
+  if (vrRT) { vrRT.l.dispose(); vrRT.r.dispose(); }
+  /* ВАЖНО: colorSpace таргета — линейный. С sRGB three делает мультисемпл-буфер
+     в RGBA8, а текстуру в SRGB8_ALPHA8, и blitFramebuffer отваливается — экран
+     становится чёрным. Поэтому копим линейный цвет (тонмаппинг ACES применяется),
+     а sRGB-кодирование делает линзовый шейдер (lin2srgb). */
+  const opts = {
+    depthBuffer: true, stencilBuffer: false,
+    samples: Math.min(4, renderer.capabilities.maxSamples || 0),
+    colorSpace: THREE.LinearSRGBColorSpace,
+  };
+  const l = new THREE.WebGLRenderTarget(hw, h, opts);
+  const r = new THREE.WebGLRenderTarget(hr, h, opts);
+  /* isXRRenderTarget: three рисует в таргет «как на экран» — с тонмаппингом
+     (экспозиция 15, ACES), поэтому яркость в VR совпадает с обычным видом */
+  l.isXRRenderTarget = true;
+  r.isXRRenderTarget = true;
+  vrRT = { l, r };
+}
+
+function renderVR() {
+  const w = innerWidth, h = innerHeight;
+
+  camera.position.set(feet.x, feet.y + eyeHeight(), feet.z);
+  camera.quaternion.copy(_vrHead);
+  _vrRight.set(1, 0, 0).applyQuaternion(_vrHead);
+
+  cameraL.position.copy(camera.position).addScaledVector(_vrRight, -VR_IPD / 2);
+  cameraR.position.copy(camera.position).addScaledVector(_vrRight,  VR_IPD / 2);
+  cameraL.quaternion.copy(_vrHead);
+  cameraR.quaternion.copy(_vrHead);
+
+  renderer.getDrawingBufferSize(_vrDbSize);
+  vrEnsureTargets(_vrDbSize.x, _vrDbSize.y);
+  cameraL.aspect = vrRT.l.width / vrRT.l.height; cameraL.updateProjectionMatrix();
+  cameraR.aspect = vrRT.r.width / vrRT.r.height; cameraR.updateProjectionMatrix();
+
+  /* 1) сцена — в две текстуры, по одной на глаз */
+  renderer.setScissorTest(false);
+  renderer.setRenderTarget(vrRT.l);
+  renderer.render(scene, cameraL);
+  renderer.setRenderTarget(vrRT.r);
+  renderer.render(scene, cameraR);
+  renderer.setRenderTarget(null);
+
+  /* 2) обе текстуры — на экран через линзовый шейдер с изогнутыми краями */
+  vrPostMat.uniforms.tL.value = vrRT.l.texture;
+  vrPostMat.uniforms.tR.value = vrRT.r.texture;
+  vrPostMat.uniforms.uAA.value = 4.0 / Math.max(1, Math.min(vrRT.l.width, vrRT.l.height));
+  renderer.setViewport(0, 0, w, h);
+  renderer.render(vrPostScene, vrPostCam);
+}
+
+/* ── гироскопный обзор: камера поворачивается за телефоном, картинка одна ── */
+async function enterGyro() {
+  if (!ready || gyroMode) return;
+  if (vrMode) exitVR();
+
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' &&
+        typeof DeviceOrientationEvent.requestPermission === 'function') {
+      await DeviceOrientationEvent.requestPermission();
+    }
+  } catch (e) {}
+
+  addEventListener('deviceorientation', onDeviceOrientation);
+
+  leaveIntro();
+  gyroMode = true;
+  vrCalibrated = false;
+  vrDev.got = false;
+  lookT.id = null;
+  document.body.classList.add('gyro');
+  $gyroBtn.classList.add('act');
+  $gyroBtn.innerHTML = '📱 Гиро: вкл';
+  console.info('[walker] гироскоп: вкл');
+}
+
+function exitGyro() {
+  if (!gyroMode) return;
+  gyroMode = false;
+  document.body.classList.remove('gyro');
+  $gyroBtn.classList.remove('act');
+  $gyroBtn.innerHTML = '📱 Гироскоп';
+  removeEventListener('deviceorientation', onDeviceOrientation);
+  console.info('[walker] гироскоп: выкл');
+}
+
+$gyroBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (gyroMode) exitGyro(); else enterGyro();
+});
+$vrBtn.addEventListener('click', (e) => { e.stopPropagation(); enterVR(); });
+
+$wallsBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  cycleWallOpacity();
+});
+$vrExit.addEventListener('click', (e) => { e.stopPropagation(); exitVR(); });
+
+/* фонарик: круглая кнопка слева сверху и клавиша L */
+function setLamp(on) {
+  lamp.visible = on;
+  $lampBtn.classList.toggle('off', !on);
+  $lampBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  console.info('[walker] фонарик: ' + (on ? 'вкл' : 'выкл'));
+}
+$lampBtn.addEventListener('click', (e) => { e.stopPropagation(); setLamp(!lamp.visible); });
+setLamp(false);   // старт — с выключенным фонариком
+
+/* домик между кружками — вернуться на старт (то же, что клавиша R) */
+function resetToStart() {
+  leaveIntro();
+  feet.copy(mode === 'fly' ? flyStart : spawn);
+  vy = 0;
+}
+$homeBtn.addEventListener('click', (e) => { e.stopPropagation(); resetToStart(); });
+
+/* кнопка над домиком — переключение схемы управления джойстиками в полёте */
+function refreshQuadBtn() {
+  const quad = flyScheme === 'quad';
+  const label = quad ? 'Управление полётом: квадрокоптер' : 'Управление полётом: обычное';
+  $quadBtn.classList.toggle('quad', quad);
+  $quadBtn.setAttribute('aria-pressed', quad ? 'true' : 'false');
+  $quadBtn.setAttribute('aria-label', label);
+  $quadBtn.title = label + ' — нажмите, чтобы переключить';
+}
+function toggleFlyScheme() {
+  flyScheme = flyScheme === 'quad' ? 'plain' : 'quad';
+  try { localStorage.setItem('walker_fly_scheme_v1', flyScheme); } catch (e) { /* ignore */ }
+  refreshQuadBtn();
+  console.info('[walker] управление в полёте: ' + (flyScheme === 'quad' ? 'квадрокоптер' : 'обычное'));
+}
+$quadBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleFlyScheme(); });
+refreshQuadBtn();
+
+/* ── фоновая музыка: трек «Lokijar - reloadZ.ogg» играет по кругу (loop) ──
+   Браузеры не дают включать звук до действия пользователя, поэтому запуск — с первого жеста
+   (клик/касание/клавиша). Кнопка с динамиком слева сверху или клавиша M — вкл/выкл;
+   выбор помнится в браузере. Во вкладке в фоне музыка встаёт на паузу и продолжается при возврате. */
+const $bgm = document.getElementById('bgm');
+const $musicBtn = document.getElementById('musicBtn');
+const MUSIC_KEY = 'walker_music_muted_v1';
+let musicMuted = true;                 // по умолчанию звук выключен; включается кнопкой-динамиком или M
+try {
+  const mv = localStorage.getItem(MUSIC_KEY);
+  if (mv === '0') musicMuted = false;  // пользователь сам включал — помним
+  else if (mv === '1') musicMuted = true;
+} catch (e) { /* localStorage недоступен */ }
+let musicStarted = false;
+let musicFadeTimer = null;
+const MUSIC_VOL = 0.4;          // громкость, к которой стремимся
+$bgm.volume = 0;                // стартуем с тишины и плавно поднимаем (fade-in)
+
+/* плавное изменение громкости: fade-in при запуске/включении, fade-out при выключении/уходе вкладки */
+function fadeMusic(target, ms, done) {
+  if (musicFadeTimer) { clearInterval(musicFadeTimer); musicFadeTimer = null; }
+  const from = $bgm.volume, t0 = performance.now();
+  if (ms <= 0) { $bgm.volume = target; if (done) done(); return; }
+  musicFadeTimer = setInterval(() => {
+    const k = Math.min(1, (performance.now() - t0) / ms);
+    $bgm.volume = Math.max(0, Math.min(1, from + (target - from) * k));
+    if (k >= 1) { clearInterval(musicFadeTimer); musicFadeTimer = null; if (done) done(); }
+  }, 25);
+}
+
+function refreshMusicBtn() {
+  const on = !musicMuted;
+  $musicBtn.classList.toggle('off', !on);
+  $musicBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  const label = on ? 'Музыка: вкл' : 'Музыка: выкл';
+  $musicBtn.setAttribute('aria-label', label);
+  $musicBtn.title = label + ' — нажмите, чтобы переключить (M)';
+}
+function startMusic() {
+  if (musicMuted || !$bgm.paused) return;
+  $bgm.volume = 0;
+  const p = $bgm.play();
+  if (p && p.then) p.then(() => { musicStarted = true; fadeMusic(MUSIC_VOL, 800); })
+                    .catch(() => { /* нужен жест или формат не поддержан */ });
+}
+function toggleMusic() {
+  musicMuted = !musicMuted;
+  try { localStorage.setItem(MUSIC_KEY, musicMuted ? '1' : '0'); } catch (e) { /* ignore */ }
+  if (musicMuted) {
+    fadeMusic(0, 350, () => { if (musicMuted) $bgm.pause(); });   // затухает и встаёт на паузу
+  } else if ($bgm.paused) {
+    startMusic();                                                  // с тишины плавно поднимаем
+  } else {
+    fadeMusic(MUSIC_VOL, 400);
+  }
+  refreshMusicBtn();
+  console.info('[walker] музыка: ' + (musicMuted ? 'выкл' : 'вкл'));
+}
+$musicBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleMusic(); });
+$bgm.addEventListener('canplaythrough', () => $musicBtn.classList.add('on'));
+$bgm.addEventListener('loadeddata', () => $musicBtn.classList.add('on'));
+$bgm.addEventListener('error', () => {
+  $musicBtn.classList.remove('on');
+  console.info('[walker] музыка: файл «' + $bgm.getAttribute('src') + '» не найден или формат не поддерживается');
+});
+refreshMusicBtn();
+/* первый жест на странице — запускаем музыку */
+addEventListener('pointerdown', () => startMusic(), { capture: true, passive: true, once: true });
+addEventListener('keydown', () => startMusic(), { capture: true, once: true });
+/* вкладка в фоне — пауза, вернулись — продолжаем */
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { fadeMusic(0, 250, () => { if (document.hidden) $bgm.pause(); }); }
+  else if (musicStarted && !musicMuted) { startMusic(); }
+});
+
+/* ── полноэкранный режим: кнопка рядом с фонариком или клавиша F ── */
+const fsEl = document.documentElement;
+const fsSupported = !!(fsEl.requestFullscreen || fsEl.webkitRequestFullscreen);
+function fsActive() {
+  return !!(document.fullscreenElement || document.webkitFullscreenElement);
+}
+function refreshFsBtn() {
+  const on = fsActive();
+  $fsBtn.classList.toggle('fs', on);
+  $fsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  $fsBtn.setAttribute('aria-label', on ? 'Выйти из полноэкранного режима' : 'Во весь экран');
+}
+async function toggleFullscreen() {
+  if (!fsSupported) return;
+  try {
+    if (fsActive()) {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else document.webkitExitFullscreen?.();
+    } else if (fsEl.requestFullscreen) {
+      await fsEl.requestFullscreen({ navigationUI: 'hide' });
+    } else {
+      fsEl.webkitRequestFullscreen?.();
+    }
+    console.info('[walker] полноэкранный режим: ' + (fsActive() ? 'вкл' : 'выкл'));
+  } catch (e) {
+    console.info('[walker] полноэкранный режим недоступен: ' + e.message);
+  }
+}
+$fsBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleFullscreen(); });
+document.addEventListener('fullscreenchange', refreshFsBtn);
+document.addEventListener('webkitfullscreenchange', refreshFsBtn);
+
+document.addEventListener('fullscreenchange', () => {
+  if (vrMode && !document.fullscreenElement) exitVR();
+});
+/* ═══════════════════════════ клавиатура ═══════════════════════════ */
+
+const keys = new Set();
+addEventListener('keydown', (e) => {
+  if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault();
+  keys.add(e.code);
+  if (e.code === 'KeyR') resetToStart();
+  if (e.code === 'KeyC') cycleMode();
+  if (e.code === 'BracketLeft')  renderer.toneMappingExposure = Math.max(0.5, renderer.toneMappingExposure - 0.5);
+  if (e.code === 'BracketRight') renderer.toneMappingExposure = Math.min(30, renderer.toneMappingExposure + 0.5);
+  if (e.code === 'KeyT') toggleWallsXray();
+  if (e.code === 'KeyL') setLamp(!lamp.visible);
+  if (e.code === 'KeyM') toggleMusic();
+  if (e.code === 'KeyF') toggleFullscreen();
+  if (e.code === 'KeyZ') removeLastCallout();
+  if (e.code === 'KeyX') clearCallouts();
+});
+addEventListener('keyup',  (e) => keys.delete(e.code));
+addEventListener('blur',   () => keys.clear());
+
+const has = (...codes) => codes.some(c => keys.has(c));
+
+/* ═══════════════════════════ физика ═══════════════════════════ */
+
+const ray = new THREE.Raycaster();
+ray.near = 0;
+const _o = new THREE.Vector3(), _d = new THREE.Vector3();
+const RAY_HEIGHTS = [0.45, 0.95];
+
+function obstacleDist(axis, sign, len) {
+  let best = Infinity;
+  for (const h of RAY_HEIGHTS) {
+    _o.set(feet.x, feet.y + h, feet.z);
+    _d.set(0, 0, 0); _d[axis] = sign;
+    ray.set(_o, _d);
+    ray.far = len + RADIUS;
+    const hit = ray.intersectObjects(colliders, false)[0];
+    if (hit && hit.distance < best) best = hit.distance;
+  }
+  return best;
+}
+
+function moveAxis(axis, dist) {
+  if (Math.abs(dist) < 1e-7) return;
+  const sign = Math.sign(dist);
+  const d = obstacleDist(axis, sign, Math.abs(dist));
+  const allowed = d === Infinity ? Math.abs(dist) : Math.max(0, d - RADIUS);
+  feet[axis] += sign * Math.min(Math.abs(dist), allowed);
+}
+
+function floorY() {
+  /* Пол ровный и на одной высоте: лучем искать нечего, провалиться некуда. */
+  return floorLevel;
+}
+
+/* ═══════════════════════════ цикл ═══════════════════════════ */
+
+let fpsAcc = 0, fpsN = 0, fps = 0;
+const $hud = document.getElementById('hud');
+
+const MAX_PR = Math.min(devicePixelRatio, 2);
+let pr = Math.min(devicePixelRatio, 1.5);
+renderer.setPixelRatio(pr);
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  /* плавное доворачивание: камера догоняет цель, а не прыгает */
+  const k = 1 - Math.exp(-dt * 60);
+  yawS   += (yaw   - yawS)   * k;
+  pitchS += (pitch - pitchS) * k;
+
+  fpsAcc += dt; fpsN++;
+  if (fpsAcc >= 0.5) { fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0; }
+
+  /* мышиный ввод копим за кадр и применяем один раз — иначе дёргается */
+  if (mdx || mdy) { look(mdx, mdy, SENS_MOUSE); mdx = 0; mdy = 0; }
+
+  const locked = document.pointerLockElement === canvas;
+
+  const stickAny = stickMove.id !== null || stickLook.id !== null;
+
+  /* VR: ориентацию головы берём с гироскопа */
+  if ((vrMode || gyroMode) && vrDev.got) {
+    gyroQuat(_vrGyro);
+    if (!vrCalibrated) {
+      _vrEuler.setFromQuaternion(_vrGyro, 'YXZ');
+      vrYawOffset = yawS - _vrEuler.y;
+      vrCalibrated = true;
+    }
+    _vrHead.setFromAxisAngle(_vrY, vrYawOffset).multiply(_vrGyro);
+    _vrFwd.set(0, 0, -1).applyQuaternion(_vrHead);
+    yaw   = yawS = Math.atan2(-_vrFwd.x, -_vrFwd.z);
+    pitch = pitchS = Math.max(-1.45, Math.min(1.45, Math.asin(Math.max(-1, Math.min(1, _vrFwd.y)))));
+  }
+
+  if (ready && (locked || isTouch || stickAny || vrMode || gyroMode)) {
+    let fwd = 0, str = 0;
+    if (has('KeyW','ArrowUp'))    fwd += 1;
+    if (has('KeyS','ArrowDown'))  fwd -= 1;
+    if (has('KeyD','ArrowRight')) str += 1;
+    if (has('KeyA','ArrowLeft'))  str -= 1;
+
+    /* ДЖОЙСТИКИ.
+       Полёт — как на квадрокоптере (Mode 2):
+         левый круг  — тяга вверх/вниз и поворот влево/вправо;
+         правый круг — вперёд/назад и вбок (наклон), камеру не крутит.
+       «Пол» и «потолок» — как раньше:
+         левый круг — идти/вбок, правый — поворот обзора. */
+    let thr = 0;                              // тяга: +1 вверх, −1 вниз
+    if (mode === 'fly' && flyScheme === 'quad') {
+      thr += -stickMove.y;                    // левый круг вверх — подъём, вниз — спуск
+      yaw  -= stickMove.x * STICK_TURN_YAW * dt;   // левый круг влево/вправо — поворот
+      fwd  += -stickLook.y;                   // правый круг вверх — вперёд, вниз — назад
+      str  +=  stickLook.x;                   // правый круг вправо/влево — вбок
+    } else {
+      /* «пол», «потолок» и прежняя схема полёта */
+      fwd += -stickMove.y;
+      str +=  stickMove.x;
+      yaw  -= stickLook.x * STICK_TURN_YAW * dt;
+      pitch = Math.max(-1.45, Math.min(1.45, pitch - stickLook.y * STICK_TURN_PITCH * dt));
+    }
+
+    /* VR: идём вперёд, пока включён шаг (тап по экрану) */
+    if (vrMode) {
+      fwd = vrWalking ? 1 : 0;
+      str = 0;
+      thr = 0;
+    }
+
+    const mag = Math.hypot(fwd, str);
+    if (mag > 1) { fwd /= mag; str /= mag; }
+
+    /* стартовый обзор заканчивается на первом движении (или подъёме/спуске в полёте) */
+    if (intro && (mag > 0.08 || has('Space') || has('KeyQ') || flyHold.up || flyHold.down)) leaveIntro();
+
+    if (mode === 'fly') {
+      /* ПОЛЁТ: без гравитации и без столкновений. Две схемы (кнопка над домиком):
+         'quad'  — вперёд/назад и вбок по горизонту, вверх/вниз — тяга левым кругом;
+         'plain' — летим куда смотрим, правый круг — поворот обзора (как было раньше). */
+      const spd = (has('ShiftLeft','ShiftRight') ? RUN : FLY_SPEED) * dt;
+      const rx =  Math.cos(yawS), rz = -Math.sin(yawS);
+
+      if (flyScheme === 'quad') {
+        const fx = -Math.sin(yawS), fz = -Math.cos(yawS);
+        feet.x += (fx * fwd + rx * str) * spd;
+        feet.z += (fz * fwd + rz * str) * spd;
+
+        let up = thr;                                      // левый круг — тяга
+        if (has('Space') || flyHold.up)   up += 1;         // вверх (клавиша / кнопка ↑)
+        if (has('KeyQ')  || flyHold.down) up -= 1;         // вниз (клавиша / кнопка ↓)
+        feet.y += Math.max(-1, Math.min(1, up)) * spd;
+      } else {
+        const cp = Math.cos(pitchS), sp = Math.sin(pitchS);
+        const fx = -Math.sin(yawS) * cp, fz = -Math.cos(yawS) * cp;
+        feet.x += (fx * fwd + rx * str) * spd;
+        feet.y +=  sp * fwd * spd;
+        feet.z += (fz * fwd + rz * str) * spd;
+
+        if (has('Space') || flyHold.up)   feet.y += spd;   // вверх
+        if (has('KeyQ')  || flyHold.down) feet.y -= spd;   // вниз
+      }
+
+      /* не улетаем в бесконечность */
+      feet.x = Math.max(flyB.minX, Math.min(flyB.maxX, feet.x));
+      feet.z = Math.max(flyB.minZ, Math.min(flyB.maxZ, feet.z));
+      feet.y = Math.max(flyB.minY, Math.min(flyB.maxY, feet.y));
+      vy = 0;
+      onGround = false;
+
+    } else if (mag > 0.08) {
+      const spd = (has('ShiftLeft','ShiftRight') ? RUN : WALK) * Math.min(mag, 1) * dt;
+      const s = Math.sin(yawS), c = Math.cos(yawS);
+      const dx = (-s * fwd + c * str) * spd;
+      const dz = (-c * fwd - s * str) * spd;
+      if (mode === 'ceiling') {
+        /* на потолке: ходим по крыше, за её край не пускаем */
+        feet.x = Math.max(ceilB.minX, Math.min(ceilB.maxX, feet.x + dx));
+        feet.z = Math.max(ceilB.minZ, Math.min(ceilB.maxZ, feet.z + dz));
+      } else {
+        /* пол: идём сквозь стены и мебель — без столкновений (moveAxis/obstacleDist
+           остаются только для справки; границы — как у полёта, чтобы не уйти в бесконечность) */
+        feet.x = Math.max(flyB.minX, Math.min(flyB.maxX, feet.x + dx));
+        feet.z = Math.max(flyB.minZ, Math.min(flyB.maxZ, feet.z + dz));
+      }
+    }
+
+    if (mode === 'ceiling') {
+      feet.y = ceilingY;
+      vy = 0;
+      onGround = false;
+    } else if (mode === 'floor') {
+      const fl = floorY();
+      onGround = fl !== null && feet.y - fl < 0.06;
+
+      if (onGround && has('Space')) { vy = JUMP; onGround = false; }
+
+      vy -= GRAVITY * dt;
+      feet.y += vy * dt;
+
+      if (fl !== null && feet.y < fl) { feet.y = fl; vy = 0; }
+      else if (fl === null && floorBase !== null && feet.y < floorBase) {
+        feet.y = floorBase; vy = 0; onGround = true;
+      }
+
+      /* выпал из мира — вернуть на старт */
+      if (feet.y < spawn.y - 8) { feet.copy(spawn); vy = 0; }
+    }
+
+    if (!vrMode) {
+      if (intro) {
+        /* стартовый вид: камера в центре помещения, смотрит вниз на 30° */
+        camera.position.copy(intro.pos);
+      } else {
+        camera.position.set(feet.x, feet.y + eyeHeight(), feet.z);
+      }
+      camera.rotation.set(pitchS, yawS, 0);
+    }
+  }
+
+  if (vrMode && ready) renderVR();
+  else renderer.render(scene, camera);
+
+  if (ready) updateCallouts();
+
+  if (ready) {
+    $hud.innerHTML =
+      `<b>FPS</b> ${fps} &nbsp; <b>X</b> ${feet.x.toFixed(1)} ` +
+      `<b>Y</b> ${feet.y.toFixed(1)} <b>Z</b> ${feet.z.toFixed(1)}` +
+      (floorFound ? '' : ' &nbsp; <b>пол:</b> нет') +
+      ` &nbsp; <b>камера:</b> ${MODE_NAMES[mode]}`;
+  }
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(pr);
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+addEventListener('orientationchange', () => setTimeout(() => dispatchEvent(new Event('resize')), 200));
+
+window.__vis3 = () => {
+  const c = modelBox.getCenter(new THREE.Vector3());
+  const cam = camera.position;
+  const b = modelBox; const cs = [];
+  for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
+    const v = new THREE.Vector3(x, y, z).project(camera);
+    cs.push(Math.abs(v.x) <= 1 && Math.abs(v.y) <= 1 && v.z < 1);
+  }
+  return { mode, intro: !!intro,
+    cam: [+cam.x.toFixed(2), +cam.y.toFixed(2), +cam.z.toFixed(2)],
+    boxCenter: [+c.x.toFixed(2), +c.y.toFixed(2), +c.z.toFixed(2)],
+    isCenter: Math.hypot(cam.x - c.x, cam.y - c.y, cam.z - c.z) < 0.01,
+    pitchDeg: +(pitchS * 180 / Math.PI).toFixed(1), yawDeg: +(yawS * 180 / Math.PI).toFixed(1),
+    insideCorners: cs.filter(Boolean).length + '/8' };
+};
+</script>
+</body>
+</html>
