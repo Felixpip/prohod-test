@@ -405,45 +405,123 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xb7d2ea);
 scene.fog = new THREE.Fog(0xc5dced, 40, 120);
 
-/* ── небо: градиентный купол вокруг всей сцены ──
-   Цвета заданы на canvas и выводятся без тонмаппинга (toneMapped:false),
-   поэтому экспозиция сцены (15) на небо не влияет — оно всегда голубое. */
+/* ── небо: процедурный купол в шейдере ──
+   Вместо нарисованной на canvas картинки небо считается во фрагментном шейдере
+   по направлению взгляда (vDir):
+     • градиент ясного неба: светлая дымка у горизонта -> насыщенный синий в зените;
+     • солнце: яркий диск + тёплый ореол (гало) + широкое свечение;
+     • облака: fbm-шум, спроецированный на слой над головой (перспектива сама
+       делает облака мельче у горизонта), с затенением плотных частей и
+       подсветкой со стороны солнца;
+     • ниже горизонта — дымка дальней земли.
+   Цвета заданы в ЛИНЕЙНОМ пространстве (THREE.Color сам переводит hex из sRGB),
+   а в конце подключается colorspace_fragment: на экран он выводит sRGB, а в
+   VR-таргет (линейный) — линейный цвет, который линзовый шейдер сам переводит
+   в sRGB. Так небо одинаково выглядит в обычном режиме и в VR.
+   Тонмаппинг (экспозиция 15) к небу не применяется — оно не темнеет вместе со сценой. */
 function makeSkyDome() {
-  const c = document.createElement('canvas');
-  c.width = 1024; c.height = 512;
-  const g = c.getContext('2d');
-  const gr = g.createLinearGradient(0, 0, 0, 512);
-  gr.addColorStop(0.00, '#1d4e86');   // зенит — чуть темнее
-  gr.addColorStop(0.30, '#3d7bb8');
-  gr.addColorStop(0.46, '#7eafd4');
-  gr.addColorStop(0.50, '#c5dced');   // линия горизонта
-  gr.addColorStop(0.53, '#a8bccb');
-  gr.addColorStop(1.00, '#6e7c8c');   // ниже горизонта — дальняя земля
-  g.fillStyle = gr;
-  g.fillRect(0, 0, 1024, 512);
+  /* солнце — там же, где было нарисовано на прежней текстуре */
+  const sunDir = new THREE.Vector3(0.040, 0.606, -0.794).normalize();
 
-  /* солнце втрое меньше прежнего (диск ~11 px вместо 34) */
-  const sx = 760, sy = 150, R = 11;
-  const glow = g.createRadialGradient(sx, sy, R * 0.4, sx, sy, R * 5);
-  glow.addColorStop(0.00, 'rgba(255,244,210,0.85)');
-  glow.addColorStop(0.25, 'rgba(255,220,140,0.35)');
-  glow.addColorStop(1.00, 'rgba(255,220,140,0)');
-  g.fillStyle = glow;
-  g.beginPath(); g.arc(sx, sy, R * 5, 0, Math.PI * 2); g.fill();
-  g.fillStyle = '#fff6d8';
-  g.beginPath(); g.arc(sx, sy, R, 0, Math.PI * 2); g.fill();
-  g.fillStyle = '#fffef4';
-  g.beginPath(); g.arc(sx - 2, sy - 2, R * 0.45, 0, Math.PI * 2); g.fill();
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uSunDir:     { value: sunDir },
+      uZen:        { value: new THREE.Color(0x1b4f96) },   // зенит
+      uMid:        { value: new THREE.Color(0x5a94cc) },   // середина неба
+      uHor:        { value: new THREE.Color(0xc5dced) },   // горизонт (= цвет тумана сцены)
+      uGroundHi:   { value: new THREE.Color(0xb4c4d2) },   // земля у горизонта
+      uGroundLo:   { value: new THREE.Color(0x6e7c8c) },   // земля внизу
+      uSunCol:     { value: new THREE.Color(0xfff0d0) },   // цвет солнечного света
+      uCloudLit:   { value: new THREE.Color(0xffffff) },   // освещённые облака
+      uCloudShade: { value: new THREE.Color(0x9fb2c8) },   // тень в облаках
+    },
+    vertexShader: /* glsl */`
+      varying vec3 vDir;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vDir = wp.xyz - cameraPosition;      // направление от камеры к точке купола
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uSunDir;
+      uniform vec3 uZen, uMid, uHor, uGroundHi, uGroundLo;
+      uniform vec3 uSunCol, uCloudLit, uCloudShade;
+      varying vec3 vDir;
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const geo = new THREE.SphereGeometry(320, 32, 24);
-  const mat = new THREE.MeshBasicMaterial({
-    map: tex, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+                   mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+      }
+      float fbm(vec2 p) {
+        float s = 0.0, a = 0.5;
+        mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
+        for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = m * p; a *= 0.5; }
+        return s;
+      }
+
+      void main() {
+        vec3 d = normalize(vDir);
+        float up = clamp(d.y, 0.0, 1.0);
+        float cosA = dot(d, normalize(uSunDir));
+        float sunAmt = max(cosA, 0.0);
+
+        /* градиент ясного неба: дымка -> середина -> зенит */
+        vec3 col = mix(uHor, uMid, smoothstep(0.0, 0.32, up));
+        col = mix(col, uZen, smoothstep(0.20, 0.95, up));
+
+        /* ореол вокруг солнца: узкий яркий + мягкое свечение */
+        float halo = pow(sunAmt, 400.0) * 0.60 + pow(sunAmt, 40.0) * 0.18 + pow(sunAmt, 8.0) * 0.06;
+        col += uSunCol * halo;
+        col += uSunCol * 0.06 * pow(sunAmt, 4.0) * exp(-up * 5.0);   // тепло у горизонта к солнцу
+
+        /* солнечный диск (угловой радиус ~0.9°) — рисуем ДО облаков, чтобы они его заслоняли */
+        float disc = smoothstep(0.99982, 0.99994, cosA);
+        col = mix(col, vec3(1.0, 0.97, 0.90), disc);
+
+        /* облака: проекция направления на слой на высоте 1 (d.xz / (d.y + c)) */
+        if (d.y > 0.0) {
+          vec2 p = d.xz / (d.y + 0.25);
+          float n1 = fbm(p * 4.5 + vec2(3.7, 1.9));
+          float n2 = fbm(p * 11.0 + vec2(8.2, 5.4));
+          float dens = n1 + 0.25 * n2;
+          float cov = smoothstep(0.66, 0.86, dens);
+          float thick = smoothstep(0.68, 1.00, dens);
+          if (cov > 0.001) {
+            vec3 ccol = mix(uCloudLit, uCloudShade, thick * 0.65);
+            ccol *= 0.92 + 0.16 * n2;                                  // лёгкая фактура
+            ccol += uSunCol * pow(sunAmt, 6.0) * 0.45;                 // подсветка к солнцу
+            ccol = mix(ccol, uHor, exp(-d.y * 7.0) * 0.55);            // у горизонта — в дымке
+            col = mix(col, ccol, cov * 0.92);
+          }
+        }
+
+        /* ниже горизонта — дымка дальней земли */
+        float below = 1.0 - smoothstep(-0.05, 0.0, d.y);
+        vec3 gnd = mix(uGroundHi, uGroundLo, smoothstep(0.0, 0.55, -d.y));
+        col = mix(col, gnd, below);
+
+        /* лёгкий дизеринг, чтобы на градиенте не было полос */
+        col += (hash21(gl_FragCoord.xy) - 0.5) / 255.0;
+
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`
   });
-  const sky = new THREE.Mesh(geo, mat);
+
+  const geo = new THREE.SphereGeometry(320, 32, 24);
+  const sky = new THREE.Mesh(geo, skyMat);
   sky.name = 'sky';
-  sky.renderOrder = -1;       // рисуется раньше всего остального
+  sky.renderOrder = -2;       // самый дальний слой
   sky.frustumCulled = false;  // камера всегда внутри купола
   scene.add(sky);
   return sky;
